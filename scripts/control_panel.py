@@ -54,30 +54,25 @@ MAX_LOG_LINES = 1000
 
 
 def setup_universal_clipboard(root: tk.Tk) -> None:
-    """Enable universal Copy/Paste/Cut/SelectAll across all widgets, layouts (Persian/English), and right-click context menu."""
-    for keysym in ("v", "V", "Arabic_ra"):
+    """Enable universal Copy/Paste/Cut/SelectAll/Undo across all widgets, layouts (Persian/English), and right-click context menu."""
+    for keysym in ("v", "V"):
         try:
             root.event_add("<<Paste>>", f"<Control-Key-{keysym}>")
         except tk.TclError:
             pass
-    for keysym in ("c", "C", "Arabic_zain"):
+    for keysym in ("c", "C"):
         try:
             root.event_add("<<Copy>>", f"<Control-Key-{keysym}>")
         except tk.TclError:
             pass
-    for keysym in ("x", "X", "Arabic_tah"):
+    for keysym in ("x", "X"):
         try:
             root.event_add("<<Cut>>", f"<Control-Key-{keysym}>")
         except tk.TclError:
             pass
-    for keysym in ("a", "A", "Arabic_sheen"):
+    for keysym in ("a", "A"):
         try:
             root.event_add("<<SelectAll>>", f"<Control-Key-{keysym}>")
-        except tk.TclError:
-            pass
-    for keysym in ("z", "Z", "Arabic_zah"):
-        try:
-            root.event_add("<<Undo>>", f"<Control-Key-{keysym}>")
         except tk.TclError:
             pass
 
@@ -166,20 +161,30 @@ def setup_universal_clipboard(root: tk.Tk) -> None:
 
         # Paste: keycode 86 ('V') or ASCII Ctrl+V (22) or Persian 'ر'
         if kc in (86, 118) or ord_char == 22 or ks in ("v", "arabic_ra"):
-            _do_paste(w)
+            if str(w.cget("state")) not in ("readonly", "disabled"):
+                _do_paste(w)
             return "break"
-        # Copy: keycode 67 ('C') or ASCII Ctrl+C (3) or Persian 'و'
+        # Copy: keycode 67 ('C') or ASCII Ctrl+C (3) or Persian 'ز'/'و'
         elif kc in (67, 99) or ord_char == 3 or ks in ("c", "arabic_waw", "arabic_zain"):
             _do_copy(w)
             return "break"
         # Cut: keycode 88 ('X') or ASCII Ctrl+X (24) or Persian 'ط'
         elif kc in (88, 120) or ord_char == 24 or ks in ("x", "arabic_tah"):
-            _do_cut(w)
+            if str(w.cget("state")) not in ("readonly", "disabled"):
+                _do_cut(w)
             return "break"
         # Select All: keycode 65 ('A') or ASCII Ctrl+A (1) or Persian 'ش'
         elif kc in (65, 97) or ord_char == 1 or ks in ("a", "arabic_sheen"):
             _do_select_all(w)
             return "break"
+        # Undo: keycode 90 ('Z') or ASCII Ctrl+Z (26) or Persian 'ظ'
+        elif kc in (90, 122) or ord_char == 26 or ks in ("z", "arabic_zah"):
+            if isinstance(w, tk.Text):
+                try:
+                    w.edit_undo()
+                except tk.TclError:
+                    pass
+                return "break"
         return None
 
     ctx_menu = tk.Menu(root, tearoff=0)
@@ -227,7 +232,7 @@ def setup_universal_clipboard(root: tk.Tk) -> None:
 
     for cls in ("Entry", "TEntry", "Text"):
         root.bind_class(cls, "<Button-3>", _show_context_menu)
-        root.bind_class(cls, "<KeyPress>", _on_ctrl_keypress, add="+")
+        root.bind_class(cls, "<Control-Key>", _on_ctrl_keypress)
         root.bind_class(cls, "<<SelectAll>>", lambda e: _do_select_all(e.widget))
 
 
