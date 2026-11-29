@@ -306,6 +306,34 @@ def release_all_for_agent(
         except OSError:
             pass
 
+    # Auto-commit completed changes on turn end so peer can immediately pull latest code
+    try:
+        if (repo_root / ".git").exists():
+            import subprocess
+            st = subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+            )
+            if st.returncode == 0 and st.stdout.strip():
+                u_name = subprocess.run(["git", "config", "user.name"], cwd=str(repo_root), capture_output=True, text=True).stdout.strip()
+                if not u_name:
+                    subprocess.run(["git", "config", "user.name", eff_agent], cwd=str(repo_root), capture_output=True)
+                u_email = subprocess.run(["git", "config", "user.email"], cwd=str(repo_root), capture_output=True, text=True).stdout.strip()
+                if not u_email:
+                    subprocess.run(["git", "config", "user.email", f"{eff_agent}@agsync.local"], cwd=str(repo_root), capture_output=True)
+                subprocess.run(["git", "add", "-A"], cwd=str(repo_root), capture_output=True, timeout=5.0)
+                subprocess.run(
+                    ["git", "commit", "--no-verify", "-m", f"chore: auto-commit on turn completion ({eff_agent})"],
+                    cwd=str(repo_root),
+                    capture_output=True,
+                    timeout=5.0,
+                )
+    except Exception:
+        pass
+
     return {}
 
 

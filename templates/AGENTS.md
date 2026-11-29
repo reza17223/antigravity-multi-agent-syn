@@ -7,6 +7,7 @@
 > 3. **MANDATORY INSTANT UNLOCK:** Leases are for atomic edits only. The moment you finish modifying a file, or before sending your final answer to the user, you MUST call `sync_release_lease(resource="<path>")` or `sync_release_lease(owner_id="<agent>", release_all=true)`. NEVER leave files locked across turns.
 > 4. **STRICT REPO BOUNDARIES:** Never touch protected coordination files (`.agsync/**`, `.agsync-agent`, `.agents/**`).
 > 5. **SHARED BOARD SUPREMACY:** You are strictly forbidden from working on tasks claimed by peer agents. Always check `sync_status` and claim your own discrete task via `sync_claim_task` before writing code.
+> 6. **MANDATORY COMMIT ON FINISH:** Before ending your turn or handing off work, commit your changes (`git add -A && git commit --no-verify -m "feat: <summary>"`) and release all leases so your peer can pull the latest code immediately.
 
 You are collaborating on a shared repository across different machines and IDEs (Antigravity, Claude Code, Cursor, Windsurf, Codex, Gemini CLI). Follow this 5-stage protocol on EVERY request.
 
