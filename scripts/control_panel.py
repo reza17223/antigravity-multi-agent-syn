@@ -32,7 +32,7 @@ from agsync.adapters.network import (
     validate_port,
 )
 from agsync.client import SyncClient, SyncClientError
-from agsync.commands.clone import clone_from_host, pull_latest_changes
+from agsync.commands.clone import clone_from_host, pull_latest_changes, push_latest_changes
 from agsync.commands.doctor import run_doctor
 from agsync.config import (
     configure_antigravity_mcp,
@@ -43,22 +43,14 @@ from agsync.config import (
 )
 from agsync.db import default_data_dir
 from agsync.discovery import DEFAULT_DISCOVERY_PORT, discover_hubs
+from agsync.panel_services import (
+    check_health,
+    discover_peer_ip,
+    probe_git_remote_heads,
+    probe_tcp_port,
+)
 
 MAX_LOG_LINES = 1000
-
-
-def check_health(url: str, timeout: float = 2.5) -> tuple[bool, str]:
-    """Check /health endpoint bypassing system proxies for local/LAN URLs."""
-    target = f"{url.rstrip('/')}/health"
-    try:
-        opener = build_opener_for_url(target)
-        req = urllib.request.Request(target, method="GET")
-        with opener.open(req, timeout=timeout) as resp:
-            return True, resp.read().decode("utf-8", errors="replace")
-    except urllib.error.URLError as exc:
-        return False, str(exc.reason)
-    except Exception as exc:
-        return False, str(exc)
 
 
 def setup_universal_clipboard(root: tk.Tk) -> None:
@@ -408,6 +400,11 @@ class AgsyncControlPanel:
         self.sync_btn.pack(side="left", padx=4)
         self.clone_btn = self.sync_btn
         self.pull_lan_git_btn = self.sync_btn
+
+        self.push_btn = ttk.Button(
+            r_sync, text="📤 Push to Hub", command=self.push_to_hub_ui
+        )
+        self.push_btn.pack(side="left", padx=4)
 
         self.unlock_btn = ttk.Button(
             r_sync, text="🔓 Release Leases", command=self.release_leases_ui
@@ -1280,9 +1277,9 @@ class AgsyncControlPanel:
             pass
 
         if self.mode_var.get() == "host":
-            peer_ip = "192.168.1.182"
+            peer_ip = discover_peer_ip(hub_url, tok, my_lan_ip) or "192.168.1.x"
         else:
-            peer_ip = self.host_ip_var.get().strip() or "192.168.1.130"
+            peer_ip = self.host_ip_var.get().strip() or "127.0.0.1"
 
         repo_val = self.repo_var.get().strip() or str(ROOT_DIR)
         repo_name = Path(repo_val).name
@@ -1380,27 +1377,10 @@ class AgsyncControlPanel:
                 parsed_git = urllib.parse.urlparse(discovered_git_url)
                 git_host = parsed_git.hostname or "127.0.0.1"
                 git_port = parsed_git.port or 9418
-                port_9418_open = False
-                try:
-                    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                        s.settimeout(1.2)
-                        port_9418_open = (s.connect_ex((git_host, git_port)) == 0)
-                except Exception:
-                    port_9418_open = False
+                port_9418_open = probe_tcp_port(git_host, git_port, timeout=1.2)
 
                 # 2. Check if remote repository actually has commits on branches (0.2s probe)
-                remote_has_heads = False
-                if port_9418_open:
-                    try:
-                        ls_res = subprocess.run(
-                            ["git", "ls-remote", "--heads", discovered_git_url],
-                            capture_output=True,
-                            text=True,
-                            timeout=2.0,
-                        )
-                        remote_has_heads = bool(ls_res.returncode == 0 and ls_res.stdout.strip())
-                    except Exception:
-                        remote_has_heads = False
+                remote_has_heads = probe_git_remote_heads(discovered_git_url, timeout=2.0) if port_9418_open else False
 
                 # 3. If port is closed OR remote has no branch commits, immediately use Hub Server (:8765)
                 if not port_9418_open or not remote_has_heads:
@@ -1536,6 +1516,40 @@ class AgsyncControlPanel:
                             f"Project synchronized successfully!\n\nOutput:\n{out_msg}",
                             parent=self.root,
                         )
+
+            self.root.after(0, _done)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def push_to_hub_ui(self) -> None:
+        """1-Click push local project changes as a Git bundle directly to Host Hub POST /repo/push."""
+        hub_url = f"http://127.0.0.1:{self.port_var.get().strip() or '8765'}" if self.mode_var.get() == "host" else self._server_url()
+        tok = self.token_var.get().strip() or None
+        my_agent = self.agent_var.get().strip() or default_agent_id()
+        repo_val = self.repo_var.get().strip()
+        if not repo_val or not Path(repo_val).is_dir():
+            messagebox.showerror("No Repo Selected", "Select your local project folder first.", parent=self.root)
+            return
+
+        self.push_btn.config(text="⏳ Pushing...", state="disabled")
+        orig_title = self.root.title()
+        self.root.title(f"{orig_title} [⏳ Pushing to Hub...]")
+        self.log(f"📤 Pushing local changes from '{repo_val}' to Hub {hub_url}...")
+
+        def _worker() -> None:
+            res = push_latest_changes(Path(repo_val), hub_url, token=tok, agent_id=my_agent, log_fn=self.log)
+
+            def _done() -> None:
+                self.push_btn.config(text="📤 Push to Hub", state="normal")
+                self.root.title(orig_title)
+                if res.get("status") == "ok":
+                    out = res.get("output") or "Merged cleanly into Host."
+                    self.log(f"📤 Push to Hub SUCCESS: {out}")
+                    messagebox.showinfo("Push Complete", f"Your changes were pushed & merged to Host!\n\n{out}", parent=self.root)
+                else:
+                    msg = res.get("message") or "Unknown push error."
+                    self.log(f"📤 Push to Hub FAILED: {msg}")
+                    messagebox.showerror("Push Failed", msg, parent=self.root)
 
             self.root.after(0, _done)
 

@@ -29,6 +29,7 @@ if __package__ in (None, ""):
 
 from agsync import __version__
 from agsync.adapters.ide import decode_bytes_auto, read_text_auto
+from agsync.core.git_ops import auto_snapshot_repo, merge_git_bundle
 from agsync.adapters.network import (
     PidLockFile,
     is_ip_literal,
@@ -880,21 +881,7 @@ class CoordinationHandler(BaseHTTPRequestHandler):
             try:
                 if (repo / ".git").exists():
                     # Auto-snapshot uncommitted host changes so peer always receives latest working tree
-                    st = subprocess.run(["git", "status", "--porcelain"], cwd=str(repo), capture_output=True, text=True)
-                    if st.returncode == 0 and st.stdout.strip():
-                        u_name = subprocess.run(["git", "config", "user.name"], cwd=str(repo), capture_output=True, text=True).stdout.strip()
-                        if not u_name:
-                            subprocess.run(["git", "config", "user.name", "agsync Host"], cwd=str(repo), capture_output=True)
-                        u_email = subprocess.run(["git", "config", "user.email"], cwd=str(repo), capture_output=True, text=True).stdout.strip()
-                            
-                        if not u_email:
-                            subprocess.run(["git", "config", "user.email", "host@agsync.local"], cwd=str(repo), capture_output=True)
-                        subprocess.run(["git", "add", "-A"], cwd=str(repo), capture_output=True)
-                        subprocess.run(
-                            ["git", "commit", "--no-verify", "-m", "chore: auto-snapshot host work for peer sync"],
-                            cwd=str(repo),
-                            capture_output=True,
-                        )
+                    auto_snapshot_repo(repo, message="chore: auto-snapshot host work for peer sync", author_name="agsync Host", author_email="host@agsync.local")
 
                     proc = subprocess.run(
                         ["git", "bundle", "create", str(bundle_file), "--all"],
@@ -1092,6 +1079,41 @@ class CoordinationHandler(BaseHTTPRequestHandler):
 
         if not is_public_join and not self._check_auth(admin_required=is_state_route):
             return
+
+        if path == "/repo/push":
+            repo = getattr(self.server, "repo_dir", None)
+            if not repo or not repo.is_dir():
+                raise ValidationError("no_repo_attached", "Host has not attached a repository yet.")
+            if not (repo / ".git").exists():
+                raise ValidationError("not_git_repo", "Host repository is not initialized with Git.")
+            raw_len = int(self.headers.get("Content-Length") or "0")
+            if raw_len <= 0 or raw_len > 100 * 1024 * 1024:
+                raise ValidationError("validation_error", "Bundle payload must be between 1 byte and 100 MB.")
+            raw_bytes = self.rfile.read(raw_len)
+            peer_agent = str(self.headers.get("X-Agent-Id") or "peer").strip() or "peer"
+            temp_dir = Path(tempfile.mkdtemp(prefix="agsync_push_"))
+            bundle_path = temp_dir / "peer.bundle"
+            try:
+                bundle_path.write_bytes(raw_bytes)
+                auto_snapshot_repo(repo, message="chore: auto-snapshot host before peer push", author_name="agsync Host", author_email="host@agsync.local")
+                ok, msg = merge_git_bundle(
+                    repo,
+                    bundle_path,
+                    target_branch_alias="peer-push",
+                    commit_message=f"chore: merge pushed work from '{peer_agent}'",
+                )
+                if not ok:
+                    self._send_json(409, {"status": "conflict", "message": msg})
+                    return
+                try:
+                    self.server.store.publish_context(f"repo:last_push:{peer_agent}", str(time.time()))
+                except Exception:
+                    pass
+                self._send_json(200, {"status": "ok", "output": msg, "bytes": len(raw_bytes), "agent_id": peer_agent})
+            finally:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+            return
+
         if not self._require_json_content_type():
             return
 

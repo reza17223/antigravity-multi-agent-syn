@@ -116,3 +116,102 @@ def detect_git_version() -> tuple[tuple[int, int, int] | None, str]:
     if proc.returncode != 0:
         return None, out or f"exit {proc.returncode}"
     return parse_git_version(out), out
+
+
+def ensure_git_identity(repo: Path, *, name: str = "agsync", email: str = "agent@agsync.local") -> None:
+    """Ensure local git user.name and user.email are configured so commits never fail."""
+    u_name = subprocess.run(["git", "config", "user.name"], cwd=str(repo), capture_output=True, text=True).stdout.strip()
+    if not u_name:
+        subprocess.run(["git", "config", "user.name", name], cwd=str(repo), capture_output=True)
+    u_email = subprocess.run(["git", "config", "user.email"], cwd=str(repo), capture_output=True, text=True).stdout.strip()
+    if not u_email:
+        subprocess.run(["git", "config", "user.email", email], cwd=str(repo), capture_output=True)
+
+
+def auto_snapshot_repo(
+    repo: Path,
+    *,
+    message: str = "chore: auto-snapshot",
+    author_name: str = "agsync",
+    author_email: str = "agent@agsync.local",
+) -> int:
+    """Stage and commit uncommitted changes with --no-verify; returns number of changed entries committed."""
+    if not (repo / ".git").exists():
+        return 0
+    st = subprocess.run(["git", "status", "--porcelain"], cwd=str(repo), capture_output=True, text=True)
+    if st.returncode != 0:
+        return 0
+    changed = [ln for ln in st.stdout.splitlines() if ln.strip()]
+    if not changed:
+        return 0
+    ensure_git_identity(repo, name=author_name, email=author_email)
+    subprocess.run(["git", "add", "-A"], cwd=str(repo), capture_output=True)
+    c_res = subprocess.run(
+        ["git", "commit", "--no-verify", "-m", message],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+    )
+    return len(changed) if c_res.returncode == 0 else 0
+
+
+def merge_git_bundle(
+    repo: Path,
+    bundle_path: Path,
+    *,
+    target_branch_alias: str = "bundle-incoming",
+    commit_message: str = "chore: sync from peer bundle",
+) -> tuple[bool, str]:
+    """Fetch the primary head from a git bundle and merge cleanly (auto-resolving config conflicts)."""
+    heads_res = subprocess.run(
+        ["git", "bundle", "list-heads", str(bundle_path)],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+    )
+    target_ref = "HEAD"
+    if heads_res.returncode == 0 and heads_res.stdout.strip():
+        refs = [ln.split()[-1].strip() for ln in heads_res.stdout.splitlines() if ln.strip()]
+        for preferred in ("refs/heads/main", "refs/heads/master", "HEAD"):
+            if preferred in refs:
+                target_ref = preferred
+                break
+        else:
+            target_ref = refs[0]
+
+    f_res = subprocess.run(
+        ["git", "fetch", str(bundle_path), f"{target_ref}:{target_branch_alias}", "--force"],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+    )
+    if f_res.returncode != 0:
+        return False, f_res.stderr.strip() or f_res.stdout.strip() or "git fetch from bundle failed"
+
+    m_res = subprocess.run(
+        ["git", "merge", target_branch_alias, "--allow-unrelated-histories", "-m", commit_message],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+    )
+    if m_res.returncode == 0:
+        return True, m_res.stdout.strip() or "Already up to date."
+
+    st_chk = subprocess.run(["git", "status", "--porcelain"], cwd=str(repo), capture_output=True, text=True)
+    c_lines = [ln.strip() for ln in st_chk.stdout.splitlines() if ln.strip()]
+    if c_lines and all(
+        ".gitignore" in ln or "AGENTS.md" in ln or ".gitkeep" in ln
+        for ln in c_lines
+        if ln.startswith(("UU", "AA", "DU", "UD"))
+    ):
+        for cfg_f in (".gitignore", "AGENTS.md", ".gitkeep"):
+            subprocess.run(["git", "checkout", "--ours", cfg_f], cwd=str(repo), capture_output=True)
+        subprocess.run(["git", "add", "-A"], cwd=str(repo), capture_output=True)
+        subprocess.run(
+            ["git", "commit", "--no-verify", "-m", f"{commit_message} (resolved config)"],
+            cwd=str(repo),
+            capture_output=True,
+        )
+        return True, "Merged cleanly (auto-resolved config conflict)."
+
+    return False, m_res.stdout.strip() or m_res.stderr.strip() or "Merge conflict"

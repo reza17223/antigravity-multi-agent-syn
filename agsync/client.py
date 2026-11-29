@@ -486,3 +486,26 @@ class SyncClient:
                 while chunk := resp.read(65536):
                     wf.write(chunk)
         return {"format": fmt, "dest_path": str(dest_path), "bytes": dest_path.stat().st_size}
+
+    def push_repo_bundle(self, bundle_path: Path | str, *, agent_id: str = "peer") -> dict[str, Any]:
+        """Upload a git bundle to Host Hub POST /repo/push so Host receives Peer's commits."""
+        bundle_path = Path(bundle_path)
+        payload = bundle_path.read_bytes()
+        url = f"{self.server_url.rstrip('/')}/repo/push"
+        req = urllib.request.Request(url, data=payload, method="POST")
+        req.add_header("User-Agent", "agsync-client")
+        req.add_header("Content-Type", "application/octet-stream")
+        req.add_header("X-Agent-Id", agent_id)
+        if self.token:
+            req.add_header("Authorization", f"Bearer {self.token}")
+        opener = self._opener
+        try:
+            with opener.open(req, timeout=self.timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", errors="replace")
+            try:
+                data = json.loads(raw)
+                return data
+            except Exception:
+                raise SyncClientError(f"HTTP {exc.code} pushing bundle: {raw}") from exc

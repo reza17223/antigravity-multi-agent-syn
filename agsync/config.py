@@ -177,6 +177,30 @@ def configure_antigravity_mcp(
     }
 
 
+AGSYNC_SECTION_BEGIN = "<!-- agsync:begin -->"
+AGSYNC_SECTION_END = "<!-- agsync:end -->"
+
+
+def _merge_agents_md_section(existing_content: str, template_content: str) -> str:
+    """Update only the agsync-managed block inside AGENTS.md, preserving project rules."""
+    marked_block = f"{AGSYNC_SECTION_BEGIN}\n{template_content.strip()}\n{AGSYNC_SECTION_END}"
+    if AGSYNC_SECTION_BEGIN in existing_content and AGSYNC_SECTION_END in existing_content:
+        start_idx = existing_content.index(AGSYNC_SECTION_BEGIN)
+        end_idx = existing_content.index(AGSYNC_SECTION_END, start_idx) + len(AGSYNC_SECTION_END)
+        prefix = existing_content[:start_idx].rstrip()
+        suffix = existing_content[end_idx:].lstrip()
+        parts = [p for p in (prefix, marked_block, suffix) if p]
+        return "\n\n".join(parts) + "\n"
+
+    legacy_heading = "# Multi-Agent & Multi-IDE Coordination Rules"
+    if legacy_heading in existing_content:
+        start_idx = existing_content.index(legacy_heading)
+        prefix = existing_content[:start_idx].rstrip()
+        return (prefix + "\n\n" + marked_block + "\n") if prefix else (marked_block + "\n")
+
+    return existing_content.rstrip() + "\n\n" + marked_block + "\n"
+
+
 def copy_project_templates(repo: Path, *, overwrite_agents_md: bool = False) -> list[str]:
     """Copy AGENTS.md and .agents/skills/sync-* templates into a target repo without clobbering."""
     target_repo = Path(os.path.abspath(os.path.normpath(str(repo))))
@@ -187,14 +211,14 @@ def copy_project_templates(repo: Path, *, overwrite_agents_md: bool = False) -> 
     agents_src = TEMPLATES_DIR / "AGENTS.md"
     agents_dst = target_repo / "AGENTS.md"
     if agents_src.is_file():
+        template_content = agents_src.read_text(encoding="utf-8")
         if overwrite_agents_md or not agents_dst.exists():
-            shutil.copy2(agents_src, agents_dst)
+            agents_dst.write_text(f"{AGSYNC_SECTION_BEGIN}\n{template_content.strip()}\n{AGSYNC_SECTION_END}\n", encoding="utf-8")
             copied.append(str(agents_dst))
-        elif agents_dst.exists():
+        else:
             existing_content = agents_dst.read_text(encoding="utf-8", errors="replace")
-            if "Multi-Agent & Multi-IDE Coordination Rules" not in existing_content and "agsync" not in existing_content:
-                template_content = agents_src.read_text(encoding="utf-8")
-                updated_content = existing_content.rstrip() + "\n\n" + template_content.strip() + "\n"
+            updated_content = _merge_agents_md_section(existing_content, template_content)
+            if updated_content != existing_content:
                 agents_dst.write_text(updated_content, encoding="utf-8")
                 copied.append(str(agents_dst))
 

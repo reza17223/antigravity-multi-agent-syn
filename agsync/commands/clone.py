@@ -15,6 +15,7 @@ from typing import Any, Callable
 from agsync.client import SyncClient, SyncClientError
 from agsync.commands.hooks import cmd_install_hooks
 from agsync.commands.sync_cmds import cmd_setup_mcp
+from agsync.core.git_ops import auto_snapshot_repo, merge_git_bundle
 
 
 def clone_from_host(
@@ -149,15 +150,8 @@ def pull_latest_changes(
         raise RuntimeError(f"'{repo}' is not a Git repository.")
 
     # 1. Auto-snapshot local tracked/untracked modifications before pulling
-    st = subprocess.run(["git", "status", "--porcelain"], cwd=str(repo), capture_output=True, text=True)
-    if st.returncode == 0 and st.stdout.strip():
-        _log("Auto-snapshotting local modifications before peer sync...")
-        subprocess.run(["git", "add", "-A"], cwd=str(repo), capture_output=True)
-        subprocess.run(
-            ["git", "commit", "--no-verify", "-m", "chore: auto-snapshot local work before peer sync"],
-            cwd=str(repo),
-            capture_output=True,
-        )
+    if auto_snapshot_repo(repo, message="chore: auto-snapshot local work before peer sync") > 0:
+        _log("Auto-snapshotted local modifications before sync.")
 
     # 2. Try git pull if tracking remote exists
     remotes = subprocess.run(["git", "remote"], cwd=str(repo), capture_output=True, text=True)
@@ -179,58 +173,15 @@ def pull_latest_changes(
             temp_bundle = temp_dir / "latest.bundle"
             dl_info = client.download_repo_bundle(temp_bundle)
             if dl_info.get("format") == "git-bundle":
-                # Discover actual branch ref inside bundle (main, master, or HEAD)
-                heads_res = subprocess.run(
-                    ["git", "bundle", "list-heads", str(temp_bundle)],
-                    cwd=str(repo),
-                    capture_output=True,
-                    text=True,
+                ok, msg = merge_git_bundle(
+                    repo,
+                    temp_bundle,
+                    target_branch_alias="host-latest",
+                    commit_message="Auto-sync from host",
                 )
-                target_ref = "HEAD"
-                if heads_res.returncode == 0 and heads_res.stdout.strip():
-                    refs = [ln.split()[-1].strip() for ln in heads_res.stdout.splitlines() if ln.strip()]
-                    for preferred in ("refs/heads/main", "refs/heads/master", "HEAD"):
-                        if preferred in refs:
-                            target_ref = preferred
-                            break
-                    else:
-                        target_ref = refs[0]
-
-                subprocess.run(
-                    ["git", "fetch", str(temp_bundle), f"{target_ref}:host-latest", "--force"],
-                    cwd=str(repo),
-                    capture_output=True,
-                )
-                m_res = subprocess.run(
-                    ["git", "merge", "host-latest", "--allow-unrelated-histories", "-m", "Auto-sync from host"],
-                    cwd=str(repo),
-                    capture_output=True,
-                    text=True,
-                )
-                if m_res.returncode != 0:
-                    # Auto-resolve config file conflicts (.gitignore, AGENTS.md, .gitkeep)
-                    st_chk = subprocess.run(["git", "status", "--porcelain"], cwd=str(repo), capture_output=True, text=True)
-                    c_lines = [ln.strip() for ln in st_chk.stdout.splitlines() if ln.strip()]
-                    if c_lines and all(
-                        ".gitignore" in ln or "AGENTS.md" in ln or ".gitkeep" in ln
-                        for ln in c_lines
-                        if ln.startswith(("UU", "AA", "DU", "UD"))
-                    ):
-                        for cfg_f in (".gitignore", "AGENTS.md", ".gitkeep"):
-                            subprocess.run(["git", "checkout", "--ours", cfg_f], cwd=str(repo), capture_output=True)
-                        subprocess.run(["git", "add", "-A"], cwd=str(repo), capture_output=True)
-                        subprocess.run(
-                            ["git", "commit", "--no-verify", "-m", "Auto-sync from host (resolved config)"],
-                            cwd=str(repo),
-                            capture_output=True,
-                        )
-                        msg = "Merged cleanly (auto-resolved config conflict)."
-                    else:
-                        msg = m_res.stdout.strip() or m_res.stderr.strip()
-                        _log(f"Merge notice: {msg}")
-                        return {"status": "error", "message": msg}
-                else:
-                    msg = m_res.stdout.strip() or "Already up to date."
+                if not ok:
+                    _log(f"Merge notice: {msg}")
+                    return {"status": "error", "message": msg}
                 _log(f"Synced from host bundle: {msg}")
                 return {"status": "ok", "output": msg}
             elif dl_info.get("format") == "zip":
@@ -248,6 +199,54 @@ def pull_latest_changes(
         _log(f"Pull warning: {exc}")
 
     return {"status": "error", "message": "Could not pull changes from remote or host bundle."}
+
+
+def push_latest_changes(
+    repo_dir: Path | str,
+    server_url: str,
+    *,
+    token: str | None = None,
+    agent_id: str = "peer",
+    log_fn: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Snapshot local Git commits into a bundle and push to Host Hub POST /repo/push."""
+    def _log(msg: str) -> None:
+        if log_fn:
+            log_fn(msg)
+
+    repo = Path(os.path.abspath(os.path.normpath(str(repo_dir))))
+    if not (repo / ".git").exists():
+        return {"status": "error", "message": f"'{repo}' is not a Git repository."}
+
+    if auto_snapshot_repo(repo, message=f"chore: auto-snapshot from '{agent_id}' before push") > 0:
+        _log("Auto-snapshotted local modifications before pushing to Host.")
+
+    has_head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=str(repo), capture_output=True).returncode == 0
+    if not has_head:
+        return {"status": "error", "message": "Local repository has no commits to push yet."}
+
+    temp_dir = Path(tempfile.mkdtemp(prefix="agsync_push_cli_"))
+    try:
+        bundle_file = temp_dir / "peer.bundle"
+        b_res = subprocess.run(
+            ["git", "bundle", "create", str(bundle_file), "--all"],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+        )
+        if b_res.returncode != 0 or not bundle_file.is_file():
+            return {"status": "error", "message": b_res.stderr.strip() or "Failed to create git bundle."}
+
+        client = SyncClient(server_url, token=token, timeout=30.0)
+        res = client.push_repo_bundle(bundle_file, agent_id=agent_id)
+        if res.get("status") == "ok":
+            _log(f"Pushed changes to Host Hub: {res.get('output')}")
+        return res
+    except Exception as exc:
+        _log(f"Push failed: {exc}")
+        return {"status": "error", "message": str(exc)}
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 def cmd_clone(args: argparse.Namespace) -> int:
