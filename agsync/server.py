@@ -525,14 +525,25 @@ class CoordinationHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 30.0
 
+    _QUIET_200_PREFIXES = (
+        '"GET /events',
+        '"GET /health',
+        '"GET /snapshot',
+        '"POST /agents/register',
+        '"GET /messages?',
+    )
+
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-        line = f"[agsync-server] {self.address_string()} - {format % args}"
-        try:
-            if sys.stderr is not None:
-                sys.stderr.write(line + "\n")
-                sys.stderr.flush()
-        except OSError:
-            pass
+        msg = format % args
+        line = f"[agsync-server] {self.address_string()} - {msg}"
+        is_noisy_poll = '" 200 -' in msg and any(p in msg for p in self._QUIET_200_PREFIXES)
+        if not is_noisy_poll:
+            try:
+                if sys.stderr is not None:
+                    sys.stderr.write(line + "\n")
+                    sys.stderr.flush()
+            except OSError:
+                pass
         if getattr(self.server, "file_logger", None) is not None:
             try:
                 self.server.file_logger.info(line)
