@@ -265,9 +265,9 @@ class AgsyncControlPanel:
         header = ttk.Frame(self.root)
         header.pack(fill="x", **pad)
 
-        ttk.Label(header, text=f"agsync Control Panel v{__version__}", font=("Segoe UI", 14, "bold")).pack(side="left")
+        ttk.Label(header, text=f"agsync Control Panel v{__version__}", font=("Segoe UI", 13, "bold")).pack(side="left")
         self.update_btn = ttk.Button(header, text="🚀 Check for Updates", command=self.check_updates_ui)
-        self.update_btn.pack(side="left", padx=16)
+        self.update_btn.pack(side="left", padx=12)
 
         self.status_lbl = tk.Label(
             header,
@@ -291,140 +291,134 @@ class AgsyncControlPanel:
             role_box, text="PEER (Client)", value="peer", variable=self.mode_var, command=self._on_mode_switch
         ).pack(side="left", padx=4)
 
-        # 1. Identity & Network Config
-        net_frame = ttk.LabelFrame(self.root, text="1. Identity & Hub Network")
+        # Compact Connection & Project Strip (Always Visible)
+        net_frame = ttk.LabelFrame(self.root, text="Connection & Project")
         net_frame.pack(fill="x", **pad)
 
-        ttk.Label(net_frame, text="Agent ID:").grid(row=0, column=0, padx=6, pady=6, sticky="w")
+        ttk.Label(net_frame, text="Agent ID:").grid(row=0, column=0, padx=6, pady=4, sticky="w")
         self.agent_var = tk.StringVar(value=str(self.cfg.get("agent_id") or default_agent_id()))
-        ttk.Entry(net_frame, textvariable=self.agent_var, width=18).grid(row=0, column=1, padx=4, pady=6)
+        ttk.Entry(net_frame, textvariable=self.agent_var, width=16).grid(row=0, column=1, padx=4, pady=4)
 
-        ttk.Label(net_frame, text="Host LAN IP:").grid(row=0, column=2, padx=6, pady=6, sticky="w")
+        ttk.Label(net_frame, text="Host IP:").grid(row=0, column=2, padx=6, pady=4, sticky="w")
         self.host_ip_var = tk.StringVar(value=str(self.cfg.get("host_ip") or detect_lan_ip()))
-        ttk.Entry(net_frame, textvariable=self.host_ip_var, width=18).grid(row=0, column=3, padx=4, pady=6)
+        ttk.Entry(net_frame, textvariable=self.host_ip_var, width=16).grid(row=0, column=3, padx=4, pady=4)
 
-        ttk.Label(net_frame, text="Port:").grid(row=0, column=4, padx=6, pady=6, sticky="w")
+        ttk.Label(net_frame, text="Port:").grid(row=0, column=4, padx=6, pady=4, sticky="w")
         self.port_var = tk.StringVar(value=str(self.cfg.get("port", 8765)))
-        ttk.Entry(net_frame, textvariable=self.port_var, width=7).grid(row=0, column=5, padx=4, pady=6)
+        ttk.Entry(net_frame, textvariable=self.port_var, width=6).grid(row=0, column=5, padx=4, pady=4)
 
-        ttk.Label(net_frame, text="Token:").grid(row=1, column=0, padx=6, pady=6, sticky="w")
+        ttk.Label(net_frame, text="Token:").grid(row=0, column=6, padx=6, pady=4, sticky="w")
         self.token_var = tk.StringVar(value=str(self.cfg.get("token", "")))
-        ttk.Entry(net_frame, textvariable=self.token_var, width=18, show="*").grid(row=1, column=1, padx=4, pady=6)
+        ttk.Entry(net_frame, textvariable=self.token_var, width=16, show="*").grid(row=0, column=7, padx=4, pady=4)
 
-        net_btns = ttk.Frame(net_frame)
-        net_btns.grid(row=1, column=2, columnspan=4, padx=4, pady=6, sticky="w")
-        ttk.Button(net_btns, text="Detect My IP", command=self._refresh_ip).pack(side="left", padx=3)
-        ttk.Button(net_btns, text="Discover LAN Hub", command=self.discover_lan).pack(side="left", padx=3)
-        ttk.Button(net_btns, text="Generate Token", command=self._generate_token).pack(side="left", padx=3)
-        ttk.Button(net_btns, text="Copy Token", command=self._copy_token).pack(side="left", padx=3)
-        ttk.Button(net_btns, text="📋 Paste Token", command=self._paste_token).pack(side="left", padx=3)
-        ttk.Button(net_btns, text="Save Config", command=self._save_current_config).pack(side="left", padx=3)
-
-        # 2. Hub & Diagnostics Controls
-        ctrl_frame = ttk.LabelFrame(self.root, text="2. Hub Controls, Handoff & Diagnostics")
-        ctrl_frame.pack(fill="x", **pad)
-
-        row1 = ttk.Frame(ctrl_frame)
-        row1.pack(fill="x", padx=6, pady=4)
-
-        self.start_btn = ttk.Button(row1, text="Start Hub Server", command=self.start_server)
-        self.start_btn.pack(side="left", padx=4)
-
-        self.stop_btn = ttk.Button(row1, text="Stop Hub Server", command=self.stop_server, state="disabled")
-        self.stop_btn.pack(side="left", padx=4)
-
-        self.fw_btn = ttk.Button(row1, text="Open Firewall (Admin)", command=self.open_firewall)
-        self.fw_btn.pack(side="left", padx=4)
-
-        self.pull_btn = ttk.Button(row1, text="Pull State from Old Host...", command=self.pull_state_dialog)
-        self.pull_btn.pack(side="left", padx=4)
-
-        row2 = ttk.Frame(ctrl_frame)
-        row2.pack(fill="x", padx=6, pady=4)
-
-        ttk.Button(row2, text="Test Connection (TCP + /health)", command=self.run_diagnostics).pack(
-            side="left", padx=4
-        )
-        ttk.Button(row2, text="Run Doctor", command=self.run_doctor_ui).pack(side="left", padx=4)
-        ttk.Button(row2, text="Check Live Agents & Locks", command=self.check_status).pack(side="left", padx=4)
-        ttk.Button(row2, text="📨 Inbox / پیام‌ها", command=self.check_inbox_ui).pack(side="left", padx=4)
-        ttk.Button(row2, text="💬 Send Message...", command=self.send_message_dialog).pack(side="left", padx=4)
-        ttk.Button(row2, text="🌐 Open Web Dashboard (داشبورد زنده)", command=self.open_dashboard).pack(side="left", padx=4)
-
-        self.discover_chk_var = tk.BooleanVar(value=bool(self.cfg.get("discover", True)))
-        ttk.Checkbutton(row2, text="Broadcast LAN Discovery", variable=self.discover_chk_var).pack(
-            side="right", padx=6
-        )
-
-        # 3. Antigravity & Project Integration
-        ag_frame = ttk.LabelFrame(self.root, text="3. Antigravity & Project Repo Integration (1-Click Setup)")
-        ag_frame.pack(fill="x", **pad)
-
-        r_repo = ttk.Frame(ag_frame)
-        r_repo.pack(fill="x", padx=6, pady=4)
+        r_repo = ttk.Frame(net_frame)
+        r_repo.grid(row=1, column=0, columnspan=8, sticky="ew", padx=6, pady=(2, 6))
         ttk.Label(r_repo, text="Project Repo:").pack(side="left", padx=(0, 6))
         self.repo_var = tk.StringVar(value=str(self.cfg.get("repo_path", "")))
         ttk.Entry(r_repo, textvariable=self.repo_var).pack(side="left", fill="x", expand=True, padx=4)
-        ttk.Button(r_repo, text="Browse...", command=self._browse_repo).pack(side="left", padx=4)
-        ttk.Button(r_repo, text="📋 Paste Path", command=self._paste_repo_path).pack(side="left", padx=4)
+        ttk.Button(r_repo, text="Browse...", command=self._browse_repo).pack(side="left", padx=3)
+        ttk.Button(r_repo, text="📋 Paste", command=self._paste_repo_path).pack(side="left", padx=3)
+        ttk.Button(r_repo, text="💾 Save", command=self._save_current_config).pack(side="left", padx=3)
 
-        r_setup = ttk.Frame(ag_frame)
-        r_setup.pack(fill="x", padx=6, pady=4)
-        ttk.Label(r_setup, text="MCP Mode:").pack(side="left", padx=(0, 6))
-        self.mcp_mode_var = tk.StringVar(value=str(self.cfg.get("mcp_mode", "http")))
-        ttk.Combobox(
-            r_setup, textvariable=self.mcp_mode_var, values=["http", "stdio"], width=8, state="readonly"
-        ).pack(side="left", padx=4)
-        ttk.Button(r_setup, text="Connect Antigravity MCP", command=self.connect_mcp).pack(side="left", padx=6)
+        # Tabbed Workflow Area (Eliminates button clutter)
+        tabs = ttk.Notebook(self.root)
+        tabs.pack(fill="x", **pad)
+
+        tab_quick = ttk.Frame(tabs)
+        tab_team = ttk.Frame(tabs)
+        tab_adv = ttk.Frame(tabs)
+        tabs.add(tab_quick, text="  ⚡ Quick Workflow (کار روزمره)  ")
+        tabs.add(tab_team, text="  💬 Team & Locks (پیام و وضعیت)  ")
+        tabs.add(tab_adv, text="  ⚙️ Advanced (تنظیمات پیشرفته)  ")
+
+        # --- TAB 1: QUICK WORKFLOW (Step-by-Step) ---
+        s1 = ttk.Frame(tab_quick)
+        s1.pack(fill="x", padx=8, pady=(8, 4))
+        ttk.Label(s1, text="Step 1 · Connect:", font=("Segoe UI", 9, "bold"), width=16).pack(side="left")
+        self.start_btn = ttk.Button(s1, text="▶ Start Hub Server", command=self.start_server)
+        self.start_btn.pack(side="left", padx=3)
+        self.stop_btn = ttk.Button(s1, text="⏹ Stop Hub", command=self.stop_server, state="disabled")
+        self.stop_btn.pack(side="left", padx=3)
+        ttk.Button(s1, text="🔍 Find LAN Hub", command=self.discover_lan).pack(side="left", padx=3)
+        ttk.Button(s1, text="🔌 Test Connection", command=self.run_diagnostics).pack(side="left", padx=3)
+        ttk.Button(s1, text="🌐 Web Dashboard", command=self.open_dashboard).pack(side="left", padx=3)
+
+        s2 = ttk.Frame(tab_quick)
+        s2.pack(fill="x", padx=8, pady=4)
+        ttk.Label(s2, text="Step 2 · Setup:", font=("Segoe UI", 9, "bold"), width=16).pack(side="left")
+        ttk.Button(s2, text="🔗 Connect Antigravity MCP", command=self.connect_mcp).pack(side="left", padx=3)
         self.attach_btn = ttk.Button(
-            r_setup, text="Install Repo Hooks & Templates", command=self.attach_repo
+            s2, text="🛡️ Install Hooks & AGENTS.md", command=self.attach_repo
         )
-        self.attach_btn.pack(side="left", padx=4)
-        ttk.Button(
-            r_setup, text="🛡️ Ensure Safe .gitignore", command=self.ensure_gitignore_ui
-        ).pack(side="left", padx=4)
+        self.attach_btn.pack(side="left", padx=3)
 
-        r_sync = ttk.Frame(ag_frame)
-        r_sync.pack(fill="x", padx=6, pady=4)
-        ttk.Label(r_sync, text="Team Sync:").pack(side="left", padx=(0, 6))
-
+        s3 = ttk.Frame(tab_quick)
+        s3.pack(fill="x", padx=8, pady=(4, 8))
+        ttk.Label(s3, text="Step 3 · Sync Code:", font=("Segoe UI", 9, "bold"), width=16).pack(side="left")
         self.git_daemon_proc: subprocess.Popen | None = None
         self.git_daemon_btn = ttk.Button(
-            r_sync, text="📡 Share Git on LAN", command=self.toggle_git_daemon_ui
+            s3, text="📡 Share Git on LAN", command=self.toggle_git_daemon_ui
         )
-        self.git_daemon_btn.pack(side="left", padx=4)
+        self.git_daemon_btn.pack(side="left", padx=3)
 
         self.sync_btn = ttk.Button(
-            r_sync, text="🔄 Safe Manual Sync", command=self.pull_lan_git_ui
+            s3, text="⬇️ Pull Latest from Peer", command=self.pull_lan_git_ui
         )
-        self.sync_btn.pack(side="left", padx=4)
+        self.sync_btn.pack(side="left", padx=3)
         self.clone_btn = self.sync_btn
         self.pull_lan_git_btn = self.sync_btn
 
         self.push_btn = ttk.Button(
-            r_sync, text="📤 Push to Hub", command=self.push_to_hub_ui
+            s3, text="📤 Push My Changes to Hub", command=self.push_to_hub_ui
         )
-        self.push_btn.pack(side="left", padx=4)
+        self.push_btn.pack(side="left", padx=3)
 
         self.unlock_btn = ttk.Button(
-            r_sync, text="🔓 Release Leases", command=self.release_leases_ui
+            s3, text="🔓 Release My Locks", command=self.release_leases_ui
         )
-        self.unlock_btn.pack(side="left", padx=4)
+        self.unlock_btn.pack(side="left", padx=3)
 
         self.auto_sync_var = tk.BooleanVar(value=True)
         self.pending_sync = False
         ttk.Checkbutton(
-            r_sync, text="Auto-Sync on Peer Done", variable=self.auto_sync_var
-        ).pack(side="left", padx=8)
+            s3, text="Auto-Sync", variable=self.auto_sync_var
+        ).pack(side="left", padx=6)
 
-        r_p2 = ttk.Frame(ag_frame)
-        r_p2.pack(fill="x", padx=6, pady=4)
-        ttk.Label(r_p2, text="Phase 2:").pack(side="left", padx=(0, 6))
-        ttk.Button(r_p2, text="Create Worktree...", command=self.create_worktree_ui).pack(side="left", padx=4)
-        ttk.Button(r_p2, text="Create Join Link...", command=self.create_invite_ui).pack(side="left", padx=4)
-        ttk.Button(r_p2, text="Join Remote Hub...", command=self.join_remote_ui).pack(side="left", padx=4)
-        ttk.Button(r_p2, text="Cloudflare Tunnel", command=self.start_tunnel_ui).pack(side="left", padx=4)
-        ttk.Button(r_p2, text="Merge Check", command=self.merge_check_ui).pack(side="left", padx=4)
+        # --- TAB 2: TEAM & LOCKS ---
+        t_row = ttk.Frame(tab_team)
+        t_row.pack(fill="x", padx=8, pady=12)
+        ttk.Button(t_row, text="👥 Check Live Agents & Locks", command=self.check_status).pack(side="left", padx=4)
+        ttk.Button(t_row, text="📨 Inbox / پیام‌ها", command=self.check_inbox_ui).pack(side="left", padx=4)
+        ttk.Button(t_row, text="💬 Send Message...", command=self.send_message_dialog).pack(side="left", padx=4)
+        ttk.Button(t_row, text="🩺 Run Doctor", command=self.run_doctor_ui).pack(side="left", padx=4)
+
+        # --- TAB 3: ADVANCED & NETWORK ---
+        a_row1 = ttk.Frame(tab_adv)
+        a_row1.pack(fill="x", padx=8, pady=(8, 4))
+        ttk.Button(a_row1, text="Detect My IP", command=self._refresh_ip).pack(side="left", padx=3)
+        ttk.Button(a_row1, text="Generate Token", command=self._generate_token).pack(side="left", padx=3)
+        ttk.Button(a_row1, text="Copy Token", command=self._copy_token).pack(side="left", padx=3)
+        ttk.Button(a_row1, text="📋 Paste Token", command=self._paste_token).pack(side="left", padx=3)
+        self.fw_btn = ttk.Button(a_row1, text="Open Firewall (Admin)", command=self.open_firewall)
+        self.fw_btn.pack(side="left", padx=3)
+        ttk.Button(a_row1, text="🛡️ Safe .gitignore", command=self.ensure_gitignore_ui).pack(side="left", padx=3)
+
+        a_row2 = ttk.Frame(tab_adv)
+        a_row2.pack(fill="x", padx=8, pady=(4, 8))
+        ttk.Label(a_row2, text="MCP:").pack(side="left", padx=(0, 3))
+        self.mcp_mode_var = tk.StringVar(value=str(self.cfg.get("mcp_mode", "http")))
+        ttk.Combobox(
+            a_row2, textvariable=self.mcp_mode_var, values=["http", "stdio"], width=7, state="readonly"
+        ).pack(side="left", padx=3)
+        self.discover_chk_var = tk.BooleanVar(value=bool(self.cfg.get("discover", True)))
+        ttk.Checkbutton(a_row2, text="LAN Broadcast", variable=self.discover_chk_var).pack(side="left", padx=4)
+        self.pull_btn = ttk.Button(a_row2, text="Pull State...", command=self.pull_state_dialog)
+        self.pull_btn.pack(side="left", padx=3)
+        ttk.Button(a_row2, text="Worktree...", command=self.create_worktree_ui).pack(side="left", padx=3)
+        ttk.Button(a_row2, text="Join Link...", command=self.create_invite_ui).pack(side="left", padx=3)
+        ttk.Button(a_row2, text="Join Remote...", command=self.join_remote_ui).pack(side="left", padx=3)
+        ttk.Button(a_row2, text="Tunnel", command=self.start_tunnel_ui).pack(side="left", padx=3)
+        ttk.Button(a_row2, text="Merge Check", command=self.merge_check_ui).pack(side="left", padx=3)
 
         # 4. Live Logs Console
         log_frame = ttk.LabelFrame(self.root, text="Live Logs & Step-by-Step Error Diagnostics")
@@ -1502,7 +1496,7 @@ class AgsyncControlPanel:
                     err = f"LAN Git and Hub notice: {hub_res.get('message')}"
 
             def _done() -> None:
-                self.pull_lan_git_btn.config(text="🔄 Safe Manual Sync", state="normal")
+                self.pull_lan_git_btn.config(text="⬇️ Pull Latest from Peer", state="normal")
                 self.root.title(orig_title)
                 if err:
                     self.log(f"Peer LAN Git sync FAILED: {err}")
@@ -1540,7 +1534,7 @@ class AgsyncControlPanel:
             res = push_latest_changes(Path(repo_val), hub_url, token=tok, agent_id=my_agent, log_fn=self.log)
 
             def _done() -> None:
-                self.push_btn.config(text="📤 Push to Hub", state="normal")
+                self.push_btn.config(text="📤 Push My Changes to Hub", state="normal")
                 self.root.title(orig_title)
                 if res.get("status") == "ok":
                     out = res.get("output") or "Merged cleanly into Host."
