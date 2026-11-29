@@ -76,7 +76,45 @@ def setup_universal_clipboard(root: tk.Tk) -> None:
         except tk.TclError:
             pass
 
+    undo_stacks: dict[str, list[tuple[str, int]]] = {}
+
+    def _record_entry_state(w: tk.Widget) -> None:
+        if not isinstance(w, (tk.Entry, ttk.Entry)):
+            return
+        key = str(w)
+        try:
+            cur = (w.get(), int(w.index(tk.INSERT)))
+        except tk.TclError:
+            return
+        stack = undo_stacks.setdefault(key, [])
+        if not stack or stack[-1][0] != cur[0]:
+            stack.append(cur)
+            if len(stack) > 50:
+                stack.pop(0)
+
+    def _do_undo(w: tk.Widget) -> None:
+        if isinstance(w, (tk.Entry, ttk.Entry)):
+            if str(w.cget("state")) in ("readonly", "disabled"):
+                return
+            key = str(w)
+            stack = undo_stacks.get(key, [])
+            cur_val = w.get()
+            while stack and stack[-1][0] == cur_val:
+                stack.pop()
+            if stack:
+                prev_val, prev_pos = stack.pop()
+                w.delete(0, tk.END)
+                w.insert(0, prev_val)
+                w.icursor(min(prev_pos, len(prev_val)))
+                stack.append((prev_val, min(prev_pos, len(prev_val))))
+        elif isinstance(w, tk.Text):
+            try:
+                w.edit_undo()
+            except tk.TclError:
+                pass
+
     def _do_paste(w: tk.Widget) -> None:
+        _record_entry_state(w)
         try:
             text = root.clipboard_get()
         except tk.TclError:
@@ -91,6 +129,7 @@ def setup_universal_clipboard(root: tk.Tk) -> None:
                 w.icursor(sel_start + len(text))
             except tk.TclError:
                 w.insert(tk.INSERT, text)
+            _record_entry_state(w)
         elif isinstance(w, tk.Text):
             try:
                 sel_start = w.index("sel.first")
@@ -115,10 +154,12 @@ def setup_universal_clipboard(root: tk.Tk) -> None:
             pass
 
     def _do_cut(w: tk.Widget) -> None:
+        _record_entry_state(w)
         _do_copy(w)
         if isinstance(w, (tk.Entry, ttk.Entry)):
             try:
                 w.delete("sel.first", "sel.last")
+                _record_entry_state(w)
             except tk.TclError:
                 pass
         elif isinstance(w, tk.Text):
@@ -135,8 +176,10 @@ def setup_universal_clipboard(root: tk.Tk) -> None:
             w.tag_add("sel", "1.0", "end")
 
     def _do_clear(w: tk.Widget) -> None:
+        _record_entry_state(w)
         if isinstance(w, (tk.Entry, ttk.Entry)):
             w.delete(0, tk.END)
+            _record_entry_state(w)
         elif isinstance(w, tk.Text):
             w.delete("1.0", tk.END)
 
@@ -179,12 +222,8 @@ def setup_universal_clipboard(root: tk.Tk) -> None:
             return "break"
         # Undo: keycode 90 ('Z') or ASCII Ctrl+Z (26) or Persian 'ظ'
         elif kc in (90, 122) or ord_char == 26 or ks in ("z", "arabic_zah"):
-            if isinstance(w, tk.Text):
-                try:
-                    w.edit_undo()
-                except tk.TclError:
-                    pass
-                return "break"
+            _do_undo(w)
+            return "break"
         return None
 
     ctx_menu = tk.Menu(root, tearoff=0)
@@ -234,6 +273,9 @@ def setup_universal_clipboard(root: tk.Tk) -> None:
         root.bind_class(cls, "<Button-3>", _show_context_menu)
         root.bind_class(cls, "<Control-Key>", _on_ctrl_keypress)
         root.bind_class(cls, "<<SelectAll>>", lambda e: _do_select_all(e.widget))
+    for cls in ("Entry", "TEntry"):
+        root.bind_class(cls, "<FocusIn>", lambda e: _record_entry_state(e.widget), add="+")
+        root.bind_class(cls, "<KeyRelease>", lambda e: _record_entry_state(e.widget), add="+")
 
 
 class AgsyncControlPanel:
