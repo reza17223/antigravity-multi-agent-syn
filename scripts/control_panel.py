@@ -1917,8 +1917,37 @@ class AgsyncControlPanel:
         self.log("Checking GitHub and LAN for agsync updates...")
         peer_ip = None if self.mode_var.get() == "host" else (self.host_ip_var.get().strip() or None)
 
+        def _run_update_install(target_peer_ip: str | None, latest_label: str) -> None:
+            self.update_btn.config(text="⏳ Updating...", state="disabled")
+            self.root.title(f"{orig_title} [⏳ Updating...]")
+
+            def _update_job() -> None:
+                from scripts.updater import perform_update
+                ok, msg = perform_update(log_fn=self.log, peer_ip=target_peer_ip)
+
+                def _on_install_done() -> None:
+                    self.update_btn.config(text=orig_text, state="normal")
+                    self.root.title(orig_title)
+                    if ok:
+                        self.log(f"Successfully updated to {latest_label}!")
+                        if messagebox.askyesno(
+                            "Update Complete - Restart Now?",
+                            f"Successfully updated agsync to {latest_label}!\n\n{msg}\n\nRestart control panel now to apply changes?",
+                            parent=self.root,
+                        ):
+                            self._save_current_config()
+                            subprocess.Popen([sys.executable, str(Path(__file__).resolve())])
+                            self.root.destroy()
+                    else:
+                        self.log(f"Update failed: {msg}")
+                        messagebox.showerror("Update Failed", f"Update failed: {msg}", parent=self.root)
+
+                self.root.after(0, _on_install_done)
+
+            threading.Thread(target=_update_job, daemon=True).start()
+
         def _worker() -> None:
-            from scripts.updater import check_github_update, perform_update
+            from scripts.updater import check_github_update
 
             info = check_github_update(peer_ip=peer_ip)
 
@@ -1929,33 +1958,20 @@ class AgsyncControlPanel:
                 if info.get("error"):
                     self.log(f"Update check notice: {info['error']}")
 
-                    suggested_peer = "192.168.1.182" if self.mode_var.get() == "host" else (self.host_ip_var.get().strip() or "192.168.1.130")
+                    suggested_peer = discover_peer_ip(
+                        f"http://127.0.0.1:{self.port_var.get().strip() or '8765'}" if self.mode_var.get() == "host" else self._server_url(),
+                        self.token_var.get().strip() or None,
+                        detect_lan_ip(),
+                    )
                     target_ip = simpledialog.askstring(
                         "Update via LAN Peer",
                         "GitHub connection is blocked or timed out in this network.\n\n"
-                        "Enter Peer's LAN IP to pull update directly over local network:\n(e.g. 192.168.1.182)",
+                        "Enter Peer's LAN IP to pull update directly over local network:",
                         initialvalue=suggested_peer,
                         parent=self.root,
                     )
-                    if not target_ip:
-                        return
-
-                    def _update_job() -> None:
-                        ok, msg = perform_update(log_fn=self.log, peer_ip=target_ip.strip())
-                        if ok:
-                            self.log("Update applied successfully.")
-                            if messagebox.askyesno(
-                                "Update Complete - Restart Now?",
-                                f"Successfully updated agsync!\n\n{msg}\n\nRestart control panel now to apply update?",
-                                parent=self.root,
-                            ):
-                                self._save_current_config()
-                                subprocess.Popen([sys.executable, str(Path(__file__).resolve())])
-                                self.root.destroy()
-                        else:
-                            messagebox.showerror("Update Failed", f"Update failed: {msg}", parent=self.root)
-
-                    threading.Thread(target=_update_job, daemon=True).start()
+                    if target_ip:
+                        _run_update_install(target_ip.strip(), "latest")
                     return
 
                 cur = info.get("current_version")
@@ -1974,22 +1990,7 @@ class AgsyncControlPanel:
                     f"A new version of agsync is available!\n\nCurrent version: v{cur}\nLatest version: v{latest}\n\nWould you like to install the update and restart now?",
                     parent=self.root,
                 ):
-                    def _update_job() -> None:
-                        ok, msg = perform_update(log_fn=self.log, peer_ip=peer_ip)
-                        if ok:
-                            self.log(f"Successfully updated to v{latest}!")
-                            if messagebox.askyesno(
-                                "Update Complete - Restart Now?",
-                                f"Successfully updated agsync to v{latest}!\n\n{msg}\n\nRestart control panel now to apply changes?",
-                                parent=self.root,
-                            ):
-                                self._save_current_config()
-                                subprocess.Popen([sys.executable, str(Path(__file__).resolve())])
-                                self.root.destroy()
-                        else:
-                            messagebox.showerror("Update Failed", f"Update failed: {msg}", parent=self.root)
-
-                    threading.Thread(target=_update_job, daemon=True).start()
+                    _run_update_install(peer_ip, f"v{latest}")
 
             self.root.after(0, _done)
 

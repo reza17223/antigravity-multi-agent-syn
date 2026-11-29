@@ -439,6 +439,9 @@ def perform_update(
                 lan_peers.append(p)
 
         # 1a. Priority: Try LAN Git peer first (ultra-fast ~0.2s, bypasses filtered GitHub in Iran)
+        lan_env = os.environ.copy()
+        lan_env["GIT_TERMINAL_PROMPT"] = "0"
+        lan_env["GIT_ASKPASS"] = "echo"
         for p_ip in lan_peers:
             lan_url = f"git://{p_ip}:9418/antigravity_multi_agent_sync"
             _log(f"Attempting LAN Git update from peer: {lan_url}...")
@@ -448,7 +451,8 @@ def perform_update(
                     cwd=str(target),
                     capture_output=True,
                     text=True,
-                    timeout=8.0,
+                    env=lan_env,
+                    timeout=5.0,
                 )
                 if res_lan.returncode == 0:
                     out = res_lan.stdout.strip()
@@ -456,8 +460,10 @@ def perform_update(
                     updated = True
                     success_msg = f"LAN Git update complete: {out}"
                     break
+                else:
+                    _log(f"LAN Git peer {p_ip} skipped: {res_lan.stderr.strip() or 'unavailable'}")
             except Exception as exc:
-                _log(f"LAN Git update notice: {exc}")
+                _log(f"LAN Git update notice ({p_ip}): {exc}")
 
         # 1b. Fallback: Git pull from GitHub origin if LAN wasn't available
         if not updated:
