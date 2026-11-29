@@ -254,6 +254,8 @@ class AgsyncControlPanel:
         self._server_log_fh = None
         self._tail_stop = threading.Event()
         self._auto_sync_stop = threading.Event()
+        self._git_autocommit_stop = threading.Event()
+        self._git_autocommit_lock = threading.Lock()
         self._job = WindowsJobObject()
         self.log_queue: queue.Queue[str] = queue.Queue()
 
@@ -1106,8 +1108,65 @@ class AgsyncControlPanel:
 
         self.root.after(0, _finish)
 
+    def _auto_commit_repo(self, repo_path: Path, reason: str = "auto-commit") -> bool:
+        """Safely stage and commit local changes when no active local lease is held."""
+        if not (repo_path / ".git").exists():
+            return False
+        with self._git_autocommit_lock:
+            try:
+                st = subprocess.run(
+                    ["git", "status", "--porcelain"],
+                    cwd=str(repo_path),
+                    capture_output=True,
+                    text=True,
+                    timeout=5.0,
+                )
+                changed_lines = [ln for ln in st.stdout.splitlines() if ln.strip()]
+                if not changed_lines:
+                    return False
+
+                # Do not commit half-finished work if this agent currently holds active leases on Hub
+                hub_url = f"http://127.0.0.1:{self.port_var.get().strip() or '8765'}" if self.mode_var.get() == "host" else self._server_url()
+                tok = self.token_var.get().strip() or None
+                my_agent = self.agent_var.get().strip() or default_agent_id()
+                try:
+                    snap = SyncClient(hub_url, token=tok, timeout=1.5).snapshot(agent_id=my_agent)
+                    active_leases = snap.get("active_leases") or []
+                    if any(l.get("owner_id") == my_agent for l in active_leases):
+                        return False
+                except Exception:
+                    pass
+
+                subprocess.run(["git", "add", "-A"], cwd=str(repo_path), capture_output=True, timeout=10.0)
+                c_res = subprocess.run(
+                    ["git", "commit", "--no-verify", "-m", f"chore: {reason} ({len(changed_lines)} file(s))"],
+                    cwd=str(repo_path),
+                    capture_output=True,
+                    text=True,
+                    timeout=10.0,
+                )
+                if c_res.returncode == 0:
+                    self.log(f"🔄 Auto-committed {len(changed_lines)} file(s) to 'main' ({reason}) — ready for peer pull.")
+                    return True
+            except Exception:
+                pass
+            return False
+
+    def _start_git_auto_commit_watcher(self, repo_path: Path) -> None:
+        self._git_autocommit_stop.clear()
+
+        def _watch() -> None:
+            while not self._git_autocommit_stop.is_set() and not self._auto_sync_stop.is_set():
+                if self.git_daemon_proc is None or self.git_daemon_proc.poll() is not None:
+                    break
+                self._auto_commit_repo(repo_path, reason="auto-commit")
+                self._git_autocommit_stop.wait(12.0)
+
+        threading.Thread(target=_watch, daemon=True).start()
+
     def toggle_git_daemon_ui(self) -> None:
         if self.git_daemon_proc is not None and self.git_daemon_proc.poll() is None:
+            self._git_autocommit_stop.set()
             self.git_daemon_proc.terminate()
             self.git_daemon_proc = None
             self.git_daemon_btn.config(text="📡 Share Git on LAN")
@@ -1175,10 +1234,11 @@ class AgsyncControlPanel:
                 creationflags=flags,
             )
             self._job.assign_process(self.git_daemon_proc)
+            self._start_git_auto_commit_watcher(repo_path)
             self.git_daemon_btn.config(text="⏹️ Stop LAN Git (:9418)")
             lan_ip = detect_lan_ip()
             git_url = f"git://{lan_ip}:9418/{repo_name}"
-            self.log(f"📡 LAN Git Server running on {git_url}")
+            self.log(f"📡 LAN Git Server running on {git_url} (auto-commit every 12s when idle)")
             self.log(f"Peer can pull using: git pull {git_url} main")
 
             # Announce LAN Git URL to hub context so peer can 1-click pull without typing!
@@ -1192,11 +1252,13 @@ class AgsyncControlPanel:
 
             messagebox.showinfo(
                 "LAN Git Server Active",
-                f"Repository is now shared on the local network!\n\nGit URL:\n{git_url}\n\nYour peer can now click 'Pull from Peer LAN Git' to clone or pull instantly without internet.",
+                f"Repository is now shared on the local network!\n\nGit URL:\n{git_url}\n\n"
+                "Auto-commit watcher is active: changes are automatically committed every 12s (when no lock is held) so your peer always pulls the latest code.",
+                parent=self.root,
             )
         except Exception as exc:
             self.log(f"Failed to start LAN Git server: {exc}")
-            messagebox.showerror("LAN Git Error", str(exc))
+            messagebox.showerror("LAN Git Error", str(exc), parent=self.root)
 
     def pull_lan_git_ui(self, interactive: bool = True) -> None:
         """1-Click Clone or Pull project directly from Peer's LAN Git Server (git://)."""
@@ -1501,6 +1563,7 @@ class AgsyncControlPanel:
     def _on_close(self) -> None:
         self._save_current_config()
         self._auto_sync_stop.set()
+        self._git_autocommit_stop.set()
         if self.git_daemon_proc is not None and self.git_daemon_proc.poll() is None:
             self.git_daemon_proc.terminate()
         if self.server_proc is not None and self.server_proc.poll() is None:
@@ -1763,6 +1826,14 @@ class AgsyncControlPanel:
                             self.log(f"📋 [Hub Task #{ev_id}] Task {target_id} status: {st} (by {actor})")
 
                         owner = actor
+                        if (
+                            owner == my_agent
+                            and self.git_daemon_proc is not None
+                            and self.git_daemon_proc.poll() is None
+                            and (ev_type == "lease_released" or (ev_type == "task_updated" and payload.get("status") == "done"))
+                        ):
+                            self._auto_commit_repo(Path(repo_val).resolve(), reason="peer-ready on task/lock release")
+
                         if ev_type == "task_updated" and payload.get("status") == "done" and owner != my_agent:
                             has_lease = False
                             try:
