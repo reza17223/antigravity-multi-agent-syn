@@ -155,6 +155,51 @@ def auto_snapshot_repo(
     return len(changed) if c_res.returncode == 0 else 0
 
 
+def merge_git_ref(
+    repo: Path,
+    ref: str,
+    *,
+    commit_message: str = "chore: sync from peer",
+) -> tuple[bool, str]:
+    """Merge a fetched Git ref cleanly, handling unrelated histories and config conflicts without leaving MERGING state."""
+    has_base = (
+        subprocess.run(
+            ["git", "merge-base", "HEAD", ref],
+            cwd=str(repo),
+            capture_output=True,
+        ).returncode
+        == 0
+    )
+    cmd = ["git", "merge", ref, "--allow-unrelated-histories"]
+    if not has_base:
+        cmd.extend(["-X", "theirs"])
+    cmd.extend(["-m", commit_message])
+
+    m_res = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True)
+    if m_res.returncode == 0:
+        return True, m_res.stdout.strip() or "Already up to date."
+
+    st_chk = subprocess.run(["git", "status", "--porcelain"], cwd=str(repo), capture_output=True, text=True)
+    c_lines = [ln.strip() for ln in st_chk.stdout.splitlines() if ln.strip()]
+    if c_lines and all(
+        ".gitignore" in ln or "AGENTS.md" in ln or ".gitkeep" in ln
+        for ln in c_lines
+        if ln.startswith(("UU", "AA", "DU", "UD"))
+    ):
+        for cfg_f in (".gitignore", "AGENTS.md", ".gitkeep"):
+            subprocess.run(["git", "checkout", "--ours", cfg_f], cwd=str(repo), capture_output=True)
+        subprocess.run(["git", "add", "-A"], cwd=str(repo), capture_output=True)
+        subprocess.run(
+            ["git", "commit", "--no-verify", "-m", f"{commit_message} (resolved config)"],
+            cwd=str(repo),
+            capture_output=True,
+        )
+        return True, "Merged cleanly (auto-resolved config conflict)."
+
+    subprocess.run(["git", "merge", "--abort"], cwd=str(repo), capture_output=True)
+    return False, m_res.stdout.strip() or m_res.stderr.strip() or "Merge conflict"
+
+
 def merge_git_bundle(
     repo: Path,
     bundle_path: Path,
@@ -188,30 +233,4 @@ def merge_git_bundle(
     if f_res.returncode != 0:
         return False, f_res.stderr.strip() or f_res.stdout.strip() or "git fetch from bundle failed"
 
-    m_res = subprocess.run(
-        ["git", "merge", target_branch_alias, "--allow-unrelated-histories", "-m", commit_message],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-    )
-    if m_res.returncode == 0:
-        return True, m_res.stdout.strip() or "Already up to date."
-
-    st_chk = subprocess.run(["git", "status", "--porcelain"], cwd=str(repo), capture_output=True, text=True)
-    c_lines = [ln.strip() for ln in st_chk.stdout.splitlines() if ln.strip()]
-    if c_lines and all(
-        ".gitignore" in ln or "AGENTS.md" in ln or ".gitkeep" in ln
-        for ln in c_lines
-        if ln.startswith(("UU", "AA", "DU", "UD"))
-    ):
-        for cfg_f in (".gitignore", "AGENTS.md", ".gitkeep"):
-            subprocess.run(["git", "checkout", "--ours", cfg_f], cwd=str(repo), capture_output=True)
-        subprocess.run(["git", "add", "-A"], cwd=str(repo), capture_output=True)
-        subprocess.run(
-            ["git", "commit", "--no-verify", "-m", f"{commit_message} (resolved config)"],
-            cwd=str(repo),
-            capture_output=True,
-        )
-        return True, "Merged cleanly (auto-resolved config conflict)."
-
-    return False, m_res.stdout.strip() or m_res.stderr.strip() or "Merge conflict"
+    return merge_git_ref(repo, target_branch_alias, commit_message=commit_message)

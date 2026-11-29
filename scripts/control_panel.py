@@ -41,6 +41,7 @@ from agsync.config import (
     load_config,
     save_config,
 )
+from agsync.core.git_ops import merge_git_ref
 from agsync.db import default_data_dir
 from agsync.discovery import DEFAULT_DISCOVERY_PORT, discover_hubs
 from agsync.panel_services import (
