@@ -1122,39 +1122,41 @@ class AgsyncControlPanel:
         repo_val = self.repo_var.get().strip() or str(ROOT_DIR)
         repo_path = Path(repo_val).resolve()
         if not (repo_path / ".git").exists():
-            messagebox.showerror("No Git Repo", f"'{repo_path}' is not a Git repository.")
-            return
+            self.log(f"Initializing new Git repository in '{repo_path}'...")
+            subprocess.run(["git", "init", "-b", "main"], cwd=str(repo_path), capture_output=True)
+            if not (repo_path / ".git").exists():
+                messagebox.showerror("Git Init Failed", f"Could not initialize a Git repository in '{repo_path}'.", parent=self.root)
+                return
 
         try:
             subprocess.run(["git", "config", "--global", "--add", "safe.directory", "*"], capture_output=True)
             # Ensure local git identity exists so git commit NEVER fails on author unknown
-            subprocess.run(["git", "config", "user.name", "agsync Agent"], cwd=str(repo_path), capture_output=True)
+            subprocess.run(["git", "config", "user.name", self.agent_id_var.get().strip() or "agsync Agent"], cwd=str(repo_path), capture_output=True)
             subprocess.run(["git", "config", "user.email", "agent@agsync.local"], cwd=str(repo_path), capture_output=True)
 
-            # Auto-ensure repository has an active commit and 'main' branch
-            has_commit = subprocess.run(
-                ["git", "rev-parse", "--verify", "HEAD"],
-                cwd=str(repo_path),
-                capture_output=True,
-            ).returncode == 0
-            status_res = subprocess.run(
-                ["git", "status", "--porcelain"],
+            # Auto-ensure daemon export permissions and export marker
+            (repo_path / ".gitkeep").touch(exist_ok=True)
+            (repo_path / ".git" / "git-daemon-export-ok").touch(exist_ok=True)
+            subprocess.run(["git", "config", "daemon.receivepack", "false"], cwd=str(repo_path), capture_output=True)
+            subprocess.run(["git", "config", "daemon.uploadpack", "true"], cwd=str(repo_path), capture_output=True)
+            subprocess.run(["git", "config", "daemon.uploadarch", "true"], cwd=str(repo_path), capture_output=True)
+
+            # Auto-commit full project state up to commit stage before LAN share
+            self.log("Auto-committing current project state before LAN share...")
+            subprocess.run(["git", "add", "-A"], cwd=str(repo_path), capture_output=True)
+            c_res = subprocess.run(
+                ["git", "commit", "--no-verify", "-m", "chore: snapshot project state before LAN share"],
                 cwd=str(repo_path),
                 capture_output=True,
                 text=True,
             )
-            has_changes = bool(status_res.stdout.strip())
-            if not has_commit or has_changes:
-                self.log("Auto-committing current project state before LAN share...")
-                (repo_path / ".gitkeep").touch(exist_ok=True)
-                subprocess.run(["git", "add", "-A"], cwd=str(repo_path), capture_output=True)
-                subprocess.run(
-                    ["git", "commit", "--no-verify", "-m", "chore: snapshot project state before LAN share"],
-                    cwd=str(repo_path),
-                    capture_output=True,
-                )
-                subprocess.run(["git", "branch", "-M", "main"], cwd=str(repo_path), capture_output=True)
-                self.log("Auto-commit complete. Branch 'main' ready for peer sync.")
+            subprocess.run(["git", "branch", "-M", "main"], cwd=str(repo_path), capture_output=True)
+            
+            verify_res = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=str(repo_path), capture_output=True)
+            if verify_res.returncode == 0:
+                self.log("Auto-commit complete. Branch 'main' ready with latest commits for peer sync.")
+            else:
+                self.log(f"Notice: git commit output: {c_res.stdout.strip() or c_res.stderr.strip()}")
 
             parent_dir = Path(repo_path.parent).as_posix()
             repo_name = repo_path.name
