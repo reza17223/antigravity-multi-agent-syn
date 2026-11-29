@@ -1131,7 +1131,7 @@ class AgsyncControlPanel:
         try:
             subprocess.run(["git", "config", "--global", "--add", "safe.directory", "*"], capture_output=True)
             # Ensure local git identity exists so git commit NEVER fails on author unknown
-            subprocess.run(["git", "config", "user.name", self.agent_id_var.get().strip() or "agsync Agent"], cwd=str(repo_path), capture_output=True)
+            subprocess.run(["git", "config", "user.name", self.agent_var.get().strip() or "agsync Agent"], cwd=str(repo_path), capture_output=True)
             subprocess.run(["git", "config", "user.email", "agent@agsync.local"], cwd=str(repo_path), capture_output=True)
 
             # Auto-ensure daemon export permissions and export marker
@@ -1254,7 +1254,7 @@ class AgsyncControlPanel:
         dest_path = Path(dest_val)
 
         # Safety Check: Prevent pulling incomplete code if peer is currently working on files
-        my_agent = self.agent_id_var.get().strip() or socket.gethostname()
+        my_agent = self.agent_var.get().strip() or socket.gethostname()
         try:
             client = SyncClient(hub_url, token=tok, timeout=2.5)
             snap = client.snapshot(agent_id=my_agent)
@@ -1473,7 +1473,7 @@ class AgsyncControlPanel:
         """1-Click release all active leases owned by this agent (or force all on Hub)."""
         hub_url = f"http://127.0.0.1:{self.port_var.get().strip() or '8765'}" if self.mode_var.get() == "host" else self._server_url()
         tok = self.token_var.get().strip() or None
-        my_agent = self.agent_id_var.get().strip() or socket.gethostname()
+        my_agent = self.agent_var.get().strip() or socket.gethostname()
         try:
             client = SyncClient(hub_url, token=tok, timeout=3.0)
             res = client.release_lease(my_agent, release_all=True)
