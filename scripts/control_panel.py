@@ -1462,30 +1462,12 @@ class AgsyncControlPanel:
                         timeout=6.0,
                     )
                     if res_fetch.returncode == 0:
-                        # 2. Merge FETCH_HEAD cleanly
-                        res_merge = subprocess.run(
-                            ["git", "merge", "FETCH_HEAD", "-m", "chore: sync from peer LAN Git", "--allow-unrelated-histories"],
-                            cwd=str(dest_path),
-                            capture_output=True,
-                            text=True,
-                            timeout=6.0,
-                        )
-                        if res_merge.returncode == 0:
-                            out_msg = res_merge.stdout.strip() or "Already up to date."
+                        # 2. Merge FETCH_HEAD cleanly (handles unrelated histories + config conflicts)
+                        ok_m, msg_m = merge_git_ref(dest_path, "FETCH_HEAD", commit_message="chore: sync from peer LAN Git")
+                        if ok_m:
+                            out_msg = msg_m
                         else:
-                            # If conflict is just on config files (.gitignore / AGENTS.md), resolve gracefully
-                            conflict_check = subprocess.run(["git", "status", "--porcelain"], cwd=str(dest_path), capture_output=True, text=True)
-                            lines = [ln.strip() for ln in conflict_check.stdout.splitlines() if ln.strip()]
-                            if lines and all(".gitignore" in ln or "AGENTS.md" in ln for ln in lines if ln.startswith("UU") or ln.startswith("AA") or ln.startswith("DU")):
-                                subprocess.run(["git", "checkout", "--theirs", ".gitignore"], cwd=str(dest_path), capture_output=True)
-                                subprocess.run(["git", "add", "-A"], cwd=str(dest_path), capture_output=True)
-                                res_c = subprocess.run(["git", "commit", "--no-verify", "-m", "chore: resolved merge conflict"], cwd=str(dest_path), capture_output=True, text=True)
-                                if res_c.returncode == 0:
-                                    out_msg = "Merged cleanly (auto-resolved config conflict)."
-                                else:
-                                    err = res_merge.stderr.strip() or res_merge.stdout.strip()
-                            else:
-                                err = res_merge.stderr.strip() or res_merge.stdout.strip()
+                            err = msg_m
                     else:
                         # Fetch failed, fallback to direct pull main or master
                         res = subprocess.run(
