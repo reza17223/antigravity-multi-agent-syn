@@ -1149,14 +1149,14 @@ class AgsyncControlPanel:
                 (repo_path / ".gitkeep").touch(exist_ok=True)
                 subprocess.run(["git", "add", "-A"], cwd=str(repo_path), capture_output=True)
                 subprocess.run(
-                    ["git", "commit", "-m", "chore: snapshot project state before LAN share"],
+                    ["git", "commit", "--no-verify", "-m", "chore: snapshot project state before LAN share"],
                     cwd=str(repo_path),
                     capture_output=True,
                 )
                 subprocess.run(["git", "branch", "-M", "main"], cwd=str(repo_path), capture_output=True)
                 self.log("Auto-commit complete. Branch 'main' ready for peer sync.")
 
-            parent_dir = str(repo_path.parent)
+            parent_dir = Path(repo_path.parent).as_posix()
             repo_name = repo_path.name
             flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
             self.git_daemon_proc = subprocess.Popen(
@@ -1292,6 +1292,8 @@ class AgsyncControlPanel:
             pass
 
         self.pull_lan_git_btn.config(text="⏳ Syncing...", state="disabled")
+        orig_title = self.root.title()
+        self.root.title(f"{orig_title} [⏳ Syncing in progress...]")
         self.log(f"Connecting to Peer: {discovered_git_url} -> {dest_path}...")
 
         def _worker() -> None:
@@ -1300,7 +1302,7 @@ class AgsyncControlPanel:
             try:
                 subprocess.run(["git", "config", "--global", "--add", "safe.directory", "*"], capture_output=True)
                 
-                # Fast TCP connectivity test on LAN git port (:9418) to avoid slow 30s hangs
+                # 1. Fast TCP connectivity test on LAN git port (:9418) to avoid slow 30s hangs
                 parsed_git = urllib.parse.urlparse(discovered_git_url)
                 git_host = parsed_git.hostname or "127.0.0.1"
                 git_port = parsed_git.port or 9418
@@ -1312,8 +1314,24 @@ class AgsyncControlPanel:
                 except Exception:
                     port_9418_open = False
 
-                if not port_9418_open:
-                    self.log(f"LAN Git (:9418) not reachable on {git_host}. Fast-falling back to Hub Server (:8765)...")
+                # 2. Check if remote repository actually has commits on branches (0.2s probe)
+                remote_has_heads = False
+                if port_9418_open:
+                    try:
+                        ls_res = subprocess.run(
+                            ["git", "ls-remote", "--heads", discovered_git_url],
+                            capture_output=True,
+                            text=True,
+                            timeout=2.0,
+                        )
+                        remote_has_heads = bool(ls_res.returncode == 0 and ls_res.stdout.strip())
+                    except Exception:
+                        remote_has_heads = False
+
+                # 3. If port is closed OR remote has no branch commits, immediately use Hub Server (:8765)
+                if not port_9418_open or not remote_has_heads:
+                    reason = "not reachable" if not port_9418_open else "has no branch commits yet"
+                    self.log(f"LAN Git (:9418) {reason} on {git_host}. Fast-syncing via Hub Server (:8765)...")
                     hub_res = pull_latest_changes(dest_path, hub_url, token=tok, log_fn=self.log)
                     if hub_res.get("status") == "ok":
                         out_msg = f"Synced via Hub: {hub_res.get('output', 'Already up to date.')}"
@@ -1431,6 +1449,7 @@ class AgsyncControlPanel:
 
             def _done() -> None:
                 self.pull_lan_git_btn.config(text="🔄 Safe Manual Sync", state="normal")
+                self.root.title(orig_title)
                 if err:
                     self.log(f"Peer LAN Git sync FAILED: {err}")
                     if interactive:
