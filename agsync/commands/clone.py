@@ -179,14 +179,58 @@ def pull_latest_changes(
             temp_bundle = temp_dir / "latest.bundle"
             dl_info = client.download_repo_bundle(temp_bundle)
             if dl_info.get("format") == "git-bundle":
-                subprocess.run(["git", "fetch", str(temp_bundle), "main:host-latest"], cwd=str(repo), capture_output=True)
-                m_res = subprocess.run(
-                    ["git", "merge", "host-latest", "-m", "Auto-sync from host"],
+                # Discover actual branch ref inside bundle (main, master, or HEAD)
+                heads_res = subprocess.run(
+                    ["git", "bundle", "list-heads", str(temp_bundle)],
                     cwd=str(repo),
                     capture_output=True,
                     text=True,
                 )
-                msg = m_res.stdout.strip() or m_res.stderr.strip()
+                target_ref = "HEAD"
+                if heads_res.returncode == 0 and heads_res.stdout.strip():
+                    refs = [ln.split()[-1].strip() for ln in heads_res.stdout.splitlines() if ln.strip()]
+                    for preferred in ("refs/heads/main", "refs/heads/master", "HEAD"):
+                        if preferred in refs:
+                            target_ref = preferred
+                            break
+                    else:
+                        target_ref = refs[0]
+
+                subprocess.run(
+                    ["git", "fetch", str(temp_bundle), f"{target_ref}:host-latest", "--force"],
+                    cwd=str(repo),
+                    capture_output=True,
+                )
+                m_res = subprocess.run(
+                    ["git", "merge", "host-latest", "--allow-unrelated-histories", "-m", "Auto-sync from host"],
+                    cwd=str(repo),
+                    capture_output=True,
+                    text=True,
+                )
+                if m_res.returncode != 0:
+                    # Auto-resolve config file conflicts (.gitignore, AGENTS.md, .gitkeep)
+                    st_chk = subprocess.run(["git", "status", "--porcelain"], cwd=str(repo), capture_output=True, text=True)
+                    c_lines = [ln.strip() for ln in st_chk.stdout.splitlines() if ln.strip()]
+                    if c_lines and all(
+                        ".gitignore" in ln or "AGENTS.md" in ln or ".gitkeep" in ln
+                        for ln in c_lines
+                        if ln.startswith(("UU", "AA", "DU", "UD"))
+                    ):
+                        for cfg_f in (".gitignore", "AGENTS.md", ".gitkeep"):
+                            subprocess.run(["git", "checkout", "--ours", cfg_f], cwd=str(repo), capture_output=True)
+                        subprocess.run(["git", "add", "-A"], cwd=str(repo), capture_output=True)
+                        subprocess.run(
+                            ["git", "commit", "--no-verify", "-m", "Auto-sync from host (resolved config)"],
+                            cwd=str(repo),
+                            capture_output=True,
+                        )
+                        msg = "Merged cleanly (auto-resolved config conflict)."
+                    else:
+                        msg = m_res.stdout.strip() or m_res.stderr.strip()
+                        _log(f"Merge notice: {msg}")
+                        return {"status": "error", "message": msg}
+                else:
+                    msg = m_res.stdout.strip() or "Already up to date."
                 _log(f"Synced from host bundle: {msg}")
                 return {"status": "ok", "output": msg}
             elif dl_info.get("format") == "zip":

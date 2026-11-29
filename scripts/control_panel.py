@@ -253,6 +253,7 @@ class AgsyncControlPanel:
         self.server_proc: subprocess.Popen[bytes] | None = None
         self._server_log_fh = None
         self._tail_stop = threading.Event()
+        self._auto_sync_stop = threading.Event()
         self._job = WindowsJobObject()
         self.log_queue: queue.Queue[str] = queue.Queue()
 
@@ -1223,6 +1224,15 @@ class AgsyncControlPanel:
 
         repo_val = self.repo_var.get().strip() or str(ROOT_DIR)
         repo_name = Path(repo_val).name
+        if not discovered_git_url and self.mode_var.get() != "host":
+            try:
+                st_info = SyncClient(hub_url, token=tok, timeout=2.0).get_repo_status()
+                if st_info.get("repo_name"):
+                    repo_name = str(st_info["repo_name"])
+                elif st_info.get("repo_path"):
+                    repo_name = Path(str(st_info["repo_path"])).name
+            except Exception:
+                pass
         default_url = f"git://{peer_ip}:9418/{repo_name}"
 
         # 2. If not found in context, prompt with intelligent pre-fill (or auto-use if background)
@@ -1490,6 +1500,7 @@ class AgsyncControlPanel:
 
     def _on_close(self) -> None:
         self._save_current_config()
+        self._auto_sync_stop.set()
         if self.git_daemon_proc is not None and self.git_daemon_proc.poll() is None:
             self.git_daemon_proc.terminate()
         if self.server_proc is not None and self.server_proc.poll() is None:
@@ -1694,7 +1705,7 @@ class AgsyncControlPanel:
         def _loop() -> None:
             last_event_id = 0
             last_heartbeat = 0.0
-            while not self._tail_stop.is_set():
+            while not self._auto_sync_stop.is_set():
                 url = (
                     f"http://127.0.0.1:{self.port_var.get().strip() or '8765'}"
                     if self.mode_var.get() == "host"
@@ -1769,7 +1780,7 @@ class AgsyncControlPanel:
                                 )
                             else:
                                 self.log(f"Peer '{owner}' completed task {payload.get('task_id')}. Auto-syncing changes via LAN Git...")
-                                self.pull_lan_git_ui(interactive=False)
+                                self.root.after(0, lambda: self.pull_lan_git_ui(interactive=False))
 
                         if self.pending_sync:
                             has_lease = False
@@ -1782,7 +1793,7 @@ class AgsyncControlPanel:
                             if not has_lease:
                                 self.pending_sync = False
                                 self.log("Local tasks clear. Running queued auto-sync via LAN Git...")
-                                self.pull_lan_git_ui(interactive=False)
+                                self.root.after(0, lambda: self.pull_lan_git_ui(interactive=False))
 
                 except Exception:
                     time.sleep(3.0)

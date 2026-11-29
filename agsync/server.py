@@ -818,6 +818,41 @@ class CoordinationHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/agsync/version":
+            self._send_json(200, {"version": __version__})
+            return
+
+        if path == "/agsync/bundle":
+            agsync_root = Path(__file__).resolve().parent.parent
+            temp_dir = Path(tempfile.mkdtemp(prefix="agsync_pkg_"))
+            zip_file = temp_dir / "agsync-update.zip"
+            try:
+                with zipfile.ZipFile(zip_file, "w", zipfile.ZIP_DEFLATED) as zf:
+                    for root, dirs, files in os.walk(agsync_root):
+                        dirs[:] = [
+                            d for d in dirs
+                            if d not in (".git", ".agsync", ".venv", "__pycache__", "build", "dist", ".pytest_cache")
+                            and not d.endswith(".egg-info")
+                        ]
+                        for f in files:
+                            if f in ("config.json", "state.db") or f.endswith((".pyc", ".log", ".db", ".sqlite")):
+                                continue
+                            fp = Path(root) / f
+                            zf.write(fp, f"antigravity-multi-agent-syn-main/{os.path.relpath(fp, agsync_root)}")
+                file_size = zip_file.stat().st_size
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(file_size))
+                self.send_header("X-Agsync-Version", __version__)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                with open(zip_file, "rb") as rf:
+                    while chunk := rf.read(65536):
+                        self.wfile.write(chunk)
+            finally:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+            return
+
         is_state_route = path.startswith("/state/")
         if not self._check_auth(admin_required=is_state_route):
             return
@@ -829,6 +864,7 @@ class CoordinationHandler(BaseHTTPRequestHandler):
                 {
                     "attached": repo is not None,
                     "repo_path": str(repo) if repo else None,
+                    "repo_name": repo.name if repo else None,
                     "has_git": (repo / ".git").exists() if repo else False,
                 },
             )
@@ -843,6 +879,23 @@ class CoordinationHandler(BaseHTTPRequestHandler):
             is_bundle = False
             try:
                 if (repo / ".git").exists():
+                    # Auto-snapshot uncommitted host changes so peer always receives latest working tree
+                    st = subprocess.run(["git", "status", "--porcelain"], cwd=str(repo), capture_output=True, text=True)
+                    if st.returncode == 0 and st.stdout.strip():
+                        u_name = subprocess.run(["git", "config", "user.name"], cwd=str(repo), capture_output=True, text=True).stdout.strip()
+                        if not u_name:
+                            subprocess.run(["git", "config", "user.name", "agsync Host"], cwd=str(repo), capture_output=True)
+                        u_email = subprocess.run(["git", "config", "user.email"], cwd=str(repo), capture_output=True, text=True).stdout.strip()
+                            
+                        if not u_email:
+                            subprocess.run(["git", "config", "user.email", "host@agsync.local"], cwd=str(repo), capture_output=True)
+                        subprocess.run(["git", "add", "-A"], cwd=str(repo), capture_output=True)
+                        subprocess.run(
+                            ["git", "commit", "--no-verify", "-m", "chore: auto-snapshot host work for peer sync"],
+                            cwd=str(repo),
+                            capture_output=True,
+                        )
+
                     proc = subprocess.run(
                         ["git", "bundle", "create", str(bundle_file), "--all"],
                         cwd=str(repo),

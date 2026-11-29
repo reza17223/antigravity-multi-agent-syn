@@ -311,7 +311,26 @@ def check_github_update(peer_ip: str | None = None) -> dict[str, Any]:
         if p_ip not in candidate_peers:
             candidate_peers.append(p_ip)
 
-    # 3. Check discovered LAN Peers (ultra-fast, zero-internet)
+    # 3. Check Peer Hub HTTP (/agsync/version) & LAN Git (:9418) (ultra-fast, zero-internet)
+    for target_peer in candidate_peers:
+        try:
+            req = urllib.request.Request(f"http://{target_peer}:8765/agsync/version", headers={"User-Agent": "agsync-updater"})
+            with urllib.request.urlopen(req, timeout=1.2) as resp:
+                v_data = json.loads(resp.read().decode("utf-8"))
+                p_ver = str(v_data.get("version") or "").lstrip("v").strip()
+                if p_ver and _version_tuple(p_ver) > _version_tuple(cur_ver):
+                    return {
+                        "has_update": True,
+                        "latest_version": p_ver,
+                        "current_version": cur_ver,
+                        "via_hub": True,
+                        "peer_ip": target_peer,
+                        "zip_url": f"http://{target_peer}:8765/agsync/bundle",
+                        "tag_name": f"v{p_ver}",
+                    }
+        except Exception:
+            pass
+
     if (ROOT_DIR / ".git").exists():
         for target_peer in candidate_peers:
             lan_url = f"git://{target_peer}:9418/antigravity_multi_agent_sync"
@@ -425,7 +444,7 @@ def perform_update(
             _log(f"Attempting LAN Git update from peer: {lan_url}...")
             try:
                 res_lan = subprocess.run(
-                    ["git", "pull", lan_url, "main"],
+                    ["git", "pull", "--autostash", lan_url, "main"],
                     cwd=str(target),
                     capture_output=True,
                     text=True,
@@ -444,17 +463,21 @@ def perform_update(
         if not updated:
             _log(f"Detected Git repository in {target}. Pulling latest changes from GitHub origin...")
             env = os.environ.copy()
+            env["GIT_TERMINAL_PROMPT"] = "0"
+            env["GIT_ASKPASS"] = "echo"
+            env["GIT_HTTP_CONNECT_TIMEOUT"] = "4"
+            env["GIT_HTTP_LOW_SPEED_TIME"] = "5"
             if proxy:
                 env.setdefault("HTTP_PROXY", proxy)
                 env.setdefault("HTTPS_PROXY", proxy)
             try:
                 res = subprocess.run(
-                    ["git", "pull", "origin", "main"],
+                    ["git", "pull", "--autostash", "origin", "main"],
                     cwd=str(target),
                     capture_output=True,
                     text=True,
                     env=env,
-                    timeout=20.0,
+                    timeout=15.0,
                 )
                 if res.returncode == 0:
                     out = res.stdout.strip()
@@ -466,10 +489,10 @@ def perform_update(
             except Exception as exc:
                 _log(f"GitHub git pull timed out/failed: {exc}")
 
-    # Strategy 2: Download release or main branch zip
+    # Strategy 2: Download release or main branch zip (including Hub HTTP /agsync/bundle)
     if not updated:
-        _log("Checking update source on GitHub...")
-        info = check_github_update()
+        _log("Checking update source on Hub / GitHub...")
+        info = check_github_update(peer_ip=peer_ip)
         zip_url = info.get("zip_url") or f"https://github.com/{GITHUB_REPO}/archive/refs/heads/main.zip"
         latest_ver = info.get("latest_version") or "latest"
 
