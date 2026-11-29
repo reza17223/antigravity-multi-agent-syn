@@ -241,9 +241,61 @@ def _scan_lan_git_peers(exclude_ip: str | None = None) -> list[str]:
 
 
 def check_github_update(peer_ip: str | None = None) -> dict[str, Any]:
-    """Check LAN Peer first, then GitHub for newer versions of agsync."""
+    """Check GitHub (via ultra-fast raw/curl/releases) and LAN Peer for newer versions of agsync."""
     cur_ver = get_current_version().lstrip("v").strip()
     proxy = detect_system_proxy()
+
+    # 1. Super-fast Direct GitHub Raw Check (0.5s via curl with proxy autodetection)
+    raw_file_url = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/agsync/__init__.py"
+    try:
+        content = fetch_url_text(raw_file_url, timeout=3.5)
+        tag = ""
+        for line in content.splitlines():
+            line_str = line.strip()
+            if line_str.startswith("__version__") and "=" in line_str:
+                tag = line_str.split("=")[-1].strip().strip("\"'").strip()
+                break
+        if tag:
+            has_update = _version_tuple(tag) > _version_tuple(cur_ver)
+            return {
+                "has_update": has_update,
+                "latest_version": tag,
+                "current_version": cur_ver,
+                "zip_url": f"https://github.com/{GITHUB_REPO}/archive/refs/heads/main.zip",
+                "tag_name": f"v{tag}",
+            }
+    except Exception:
+        pass
+
+    # 2. Query GitHub Releases API with proxy & curl fallback
+    release_url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+    try:
+        raw_json = fetch_url_text(release_url, timeout=4.0)
+        data = json.loads(raw_json)
+        tag = str(data.get("tag_name", "")).lstrip("v").strip()
+        if tag:
+            has_update = _version_tuple(tag) > _version_tuple(cur_ver)
+            zip_url = ""
+            for asset in data.get("assets", []):
+                if str(asset.get("name", "")).endswith(".zip"):
+                    zip_url = str(asset.get("browser_download_url", ""))
+                    break
+            if not zip_url:
+                tag_str = str(data.get("tag_name") or tag)
+                if not tag_str.startswith("v"):
+                    tag_str = f"v{tag_str}"
+                zip_url = f"https://github.com/{GITHUB_REPO}/archive/refs/tags/{tag_str}.zip"
+
+            return {
+                "has_update": has_update,
+                "latest_version": tag,
+                "current_version": cur_ver,
+                "zip_url": zip_url,
+                "notes": str(data.get("body", "")),
+                "tag_name": str(data.get("tag_name", "")),
+            }
+    except Exception:
+        pass
 
     local_ip = "127.0.0.1"
     try:
@@ -259,33 +311,17 @@ def check_github_update(peer_ip: str | None = None) -> dict[str, Any]:
         if p_ip not in candidate_peers:
             candidate_peers.append(p_ip)
 
-    # 0. Priority: Check discovered LAN Peers first (ultra-fast, zero-internet)
+    # 3. Check discovered LAN Peers (ultra-fast, zero-internet)
     if (ROOT_DIR / ".git").exists():
         for target_peer in candidate_peers:
             lan_url = f"git://{target_peer}:9418/antigravity_multi_agent_sync"
             try:
-                lan_tags_proc = subprocess.run(
-                    ["git", "ls-remote", "--tags", lan_url],
-                    cwd=str(ROOT_DIR),
-                    capture_output=True,
-                    text=True,
-                    timeout=3.5,
-                )
-                lan_tags = []
-                if lan_tags_proc.returncode == 0 and lan_tags_proc.stdout.strip():
-                    for line in lan_tags_proc.stdout.splitlines():
-                        if "refs/tags/" in line and not line.endswith("^{}"):
-                            lan_tags.append(line.split("refs/tags/")[-1].strip())
-
-                latest_lan_tag = max(lan_tags, key=_version_tuple) if lan_tags else ""
-                clean_lan_tag = latest_lan_tag.lstrip("v").strip()
-
                 lan_head_proc = subprocess.run(
                     ["git", "ls-remote", lan_url, "refs/heads/main"],
                     cwd=str(ROOT_DIR),
                     capture_output=True,
                     text=True,
-                    timeout=3.5,
+                    timeout=2.0,
                 )
                 lan_sha = lan_head_proc.stdout.split()[0].strip() if lan_head_proc.returncode == 0 and lan_head_proc.stdout.strip() else ""
 
@@ -294,41 +330,35 @@ def check_github_update(peer_ip: str | None = None) -> dict[str, Any]:
                     cwd=str(ROOT_DIR),
                     capture_output=True,
                     text=True,
-                    timeout=3.0,
+                    timeout=2.0,
                 )
                 local_sha = local_head_proc.stdout.strip()
 
-                has_tag_up = bool(clean_lan_tag and _version_tuple(clean_lan_tag) > _version_tuple(cur_ver))
-                has_commit_up = bool(local_sha and lan_sha and local_sha != lan_sha)
-
-                if has_tag_up or has_commit_up:
-                    disp_ver = clean_lan_tag or (f"LAN-{lan_sha[:7]}" if lan_sha else "latest")
+                if lan_sha and local_sha and local_sha != lan_sha:
                     return {
                         "has_update": True,
-                        "latest_version": disp_ver,
+                        "latest_version": f"LAN-{lan_sha[:7]}",
                         "current_version": cur_ver,
                         "via_lan": True,
                         "peer_ip": target_peer,
-                        "tag_name": latest_lan_tag or (lan_sha[:7] if lan_sha else "main"),
+                        "tag_name": "main",
                     }
             except Exception:
                 pass
 
-    # 1. If inside a Git clone, check via GitHub git origin
+    # 4. Git ls-remote with strictly non-blocking env flags
     if (ROOT_DIR / ".git").exists():
         try:
             env = os.environ.copy()
+            env["GIT_TERMINAL_PROMPT"] = "0"
+            env["GIT_ASKPASS"] = "echo"
+            env["GIT_HTTP_CONNECT_TIMEOUT"] = "2"
+            env["GIT_HTTP_LOW_SPEED_TIME"] = "3"
             if proxy:
                 env.setdefault("HTTP_PROXY", proxy)
                 env.setdefault("HTTPS_PROXY", proxy)
 
-            head_proc = subprocess.run(
-                ["git", "rev-parse", "HEAD"],
-                cwd=str(ROOT_DIR),
-                capture_output=True,
-                text=True,
-                timeout=5.0,
-            )
+            head_proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(ROOT_DIR), capture_output=True, text=True, timeout=2.0)
             local_sha = head_proc.stdout.strip()
 
             remote_proc = subprocess.run(
@@ -337,99 +367,26 @@ def check_github_update(peer_ip: str | None = None) -> dict[str, Any]:
                 capture_output=True,
                 text=True,
                 env=env,
-                timeout=8.0,
+                timeout=3.5,
             )
-            remote_sha = ""
-            if remote_proc.returncode == 0 and remote_proc.stdout.strip():
-                remote_sha = remote_proc.stdout.split()[0].strip()
+            remote_sha = remote_proc.stdout.split()[0].strip() if remote_proc.returncode == 0 and remote_proc.stdout.strip() else ""
 
-            tags_proc = subprocess.run(
-                ["git", "ls-remote", "--tags", "origin"],
-                cwd=str(ROOT_DIR),
-                capture_output=True,
-                text=True,
-                env=env,
-                timeout=8.0,
-            )
-            tags = []
-            if tags_proc.returncode == 0 and tags_proc.stdout.strip():
-                for line in tags_proc.stdout.splitlines():
-                    if "refs/tags/" in line and not line.endswith("^{}"):
-                        tags.append(line.split("refs/tags/")[-1].strip())
-
-                latest_tag = max(tags, key=_version_tuple) if tags else f"v{cur_ver}"
-                tag_clean = latest_tag.lstrip("v").strip()
-
-                has_tag_update = _version_tuple(tag_clean) > _version_tuple(cur_ver)
-                has_commit_update = bool(local_sha and remote_sha and local_sha != remote_sha)
-                has_update = has_tag_update or has_commit_update
-
-                display_latest = tag_clean if has_tag_update else (f"{tag_clean} ({remote_sha[:7]})" if remote_sha else tag_clean)
-
+            if local_sha and remote_sha and local_sha != remote_sha:
                 return {
-                    "has_update": has_update,
-                    "latest_version": display_latest,
+                    "has_update": True,
+                    "latest_version": f"Git-{remote_sha[:7]}",
                     "current_version": cur_ver,
-                    "zip_url": f"https://github.com/{GITHUB_REPO}/archive/refs/tags/{latest_tag}.zip",
-                    "tag_name": latest_tag,
                     "via_git": True,
+                    "tag_name": "main",
                 }
         except Exception:
             pass
 
-    # 2. Query GitHub Releases API with proxy & curl fallback
-    release_url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
-    try:
-        raw_json = fetch_url_text(release_url, timeout=12.0)
-        data = json.loads(raw_json)
-        tag = str(data.get("tag_name", "")).lstrip("v").strip()
-        has_update = _version_tuple(tag) > _version_tuple(cur_ver)
-
-        zip_url = ""
-        for asset in data.get("assets", []):
-            if str(asset.get("name", "")).endswith(".zip"):
-                zip_url = str(asset.get("browser_download_url", ""))
-                break
-        if not zip_url:
-            tag_str = str(data.get("tag_name") or tag)
-            if not tag_str.startswith("v"):
-                tag_str = f"v{tag_str}"
-            zip_url = f"https://github.com/{GITHUB_REPO}/archive/refs/tags/{tag_str}.zip"
-
-        return {
-            "has_update": has_update,
-            "latest_version": tag,
-            "current_version": cur_ver,
-            "zip_url": zip_url,
-            "notes": str(data.get("body", "")),
-            "tag_name": str(data.get("tag_name", "")),
-        }
-    except Exception as exc_api:
-        # 3. Fallback: Query raw __version__ file from GitHub main branch
-        raw_file_url = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/agsync/__init__.py"
-        try:
-            content = fetch_url_text(raw_file_url, timeout=10.0)
-            tag = cur_ver
-            for line in content.splitlines():
-                if "__version__" in line and "=" in line:
-                    tag = line.split("=")[-1].strip().strip("\"'")
-                    break
-            has_update = _version_tuple(tag) > _version_tuple(cur_ver)
-            return {
-                "has_update": has_update,
-                "latest_version": tag,
-                "current_version": cur_ver,
-                "zip_url": f"https://github.com/{GITHUB_REPO}/archive/refs/heads/main.zip",
-                "tag_name": f"v{tag}",
-            }
-        except Exception:
-            return {
-                "error": str(exc_api),
-                "has_update": False,
-                "latest_version": cur_ver,
-                "current_version": cur_ver,
-                "zip_url": f"https://github.com/{GITHUB_REPO}/archive/refs/heads/main.zip",
-            }
+    return {
+        "has_update": False,
+        "latest_version": cur_ver,
+        "current_version": cur_ver,
+    }
 
 
 def perform_update(

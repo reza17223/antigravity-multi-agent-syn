@@ -1790,6 +1790,10 @@ class AgsyncControlPanel:
         threading.Thread(target=_loop, daemon=True).start()
 
     def check_updates_ui(self) -> None:
+        orig_text = self.update_btn.cget("text")
+        self.update_btn.config(text="⏳ Checking...", state="disabled")
+        orig_title = self.root.title()
+        self.root.title(f"{orig_title} [Checking updates...]")
         self.log("Checking GitHub and LAN for agsync updates...")
         peer_ip = None if self.mode_var.get() == "host" else (self.host_ip_var.get().strip() or None)
 
@@ -1797,10 +1801,14 @@ class AgsyncControlPanel:
             from scripts.updater import check_github_update, perform_update
 
             info = check_github_update(peer_ip=peer_ip)
-            if info.get("error"):
-                self.log(f"Update check notice: {info['error']}")
 
-                def _fallback_prompt() -> None:
+            def _done() -> None:
+                self.update_btn.config(text=orig_text, state="normal")
+                self.root.title(orig_title)
+
+                if info.get("error"):
+                    self.log(f"Update check notice: {info['error']}")
+
                     suggested_peer = "192.168.1.182" if self.mode_var.get() == "host" else (self.host_ip_var.get().strip() or "192.168.1.130")
                     target_ip = simpledialog.askstring(
                         "Update via LAN Peer",
@@ -1828,25 +1836,19 @@ class AgsyncControlPanel:
                             messagebox.showerror("Update Failed", f"Update failed: {msg}", parent=self.root)
 
                     threading.Thread(target=_update_job, daemon=True).start()
+                    return
 
-                self.root.after(0, _fallback_prompt)
-                return
-
-            cur = info.get("current_version")
-            if not info.get("has_update"):
-                self.log(f"agsync is up to date (v{cur}).")
-                self.root.after(
-                    0,
-                    lambda: messagebox.showinfo(
+                cur = info.get("current_version")
+                if not info.get("has_update"):
+                    self.log(f"agsync is up to date (v{cur}).")
+                    messagebox.showinfo(
                         "Up to Date", f"You are running the latest version of agsync (v{cur}).", parent=self.root
-                    ),
-                )
-                return
+                    )
+                    return
 
-            latest = info.get("latest_version")
-            self.log(f"New version available: v{latest} (current: v{cur})")
+                latest = info.get("latest_version")
+                self.log(f"New version available: v{latest} (current: v{cur})")
 
-            def _prompt() -> None:
                 if messagebox.askyesno(
                     "Update Available",
                     f"A new version of agsync is available!\n\nCurrent version: v{cur}\nLatest version: v{latest}\n\nWould you like to install the update and restart now?",
@@ -1869,7 +1871,7 @@ class AgsyncControlPanel:
 
                     threading.Thread(target=_update_job, daemon=True).start()
 
-            self.root.after(0, _prompt)
+            self.root.after(0, _done)
 
         threading.Thread(target=_worker, daemon=True).start()
 
