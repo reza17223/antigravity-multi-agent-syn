@@ -103,6 +103,20 @@ def _read_local_setting(repo_root: Path, filenames: tuple[str, ...]) -> str | No
     return None
 
 
+def _read_global_agent_id() -> str | None:
+    """Read agent_id from user's global ~/.agsync/config.json if available."""
+    try:
+        cfg = Path(os.path.expanduser("~/.agsync/config.json"))
+        if cfg.is_file():
+            data = json.loads(read_text_auto(cfg))
+            val = str(data.get("agent_id") or "").strip()
+            if val:
+                return val
+    except Exception:
+        pass
+    return None
+
+
 def _extract_target_path(args: dict[str, Any]) -> str | None:
     for key in PATH_ARG_KEYS:
         val = args.get(key)
@@ -201,6 +215,7 @@ def evaluate_hook_payload(
         agent_id
         or os.environ.get("AGSYNC_AGENT")
         or _read_local_setting(repo_root, (".agsync-agent", ".agsync/agent_id"))
+        or _read_global_agent_id()
         or socket.gethostname()
     )
     eff_token = (
@@ -235,13 +250,26 @@ def evaluate_hook_payload(
     if res.get("solo_mode") is True:
         return {"decision": "allow"}
 
+    local_aliases = {
+        eff_agent.lower(),
+        socket.gethostname().lower(),
+        str(_read_global_agent_id() or "").lower(),
+        str(_read_local_setting(repo_root, (".agsync-agent", ".agsync/agent_id")) or "").lower(),
+    }
+    local_aliases.discard("")
+
     blocked = res.get("blocked") or []
     if blocked:
         conflict = blocked[0]["conflicts"][0]
-        holder = conflict.get("owner_id", "peer")
+        holder = str(conflict.get("owner_id", "peer"))
         scope = conflict.get("scope", "file")
         locked_res = conflict.get("resource_norm", rel_path)
         reason = conflict.get("reason") or "no reason specified"
+
+        # If the lock holder is any of our own local aliases (e.g. reza or hostname), allow edit!
+        if holder.lower() in local_aliases:
+            return {"decision": "allow"}
+
         return {
             "decision": "deny",
             "reason": (
@@ -251,13 +279,26 @@ def evaluate_hook_payload(
         }
 
     if require_lease and not (res.get("owned_by_self") or []):
-        return {
-            "decision": "deny",
-            "reason": (
-                f"AGSYNC LEASE REQUIRED: '{eff_agent}' does not hold an active lease on '{rel_path}'. "
-                "Call sync_acquire_lease before editing."
-            ),
-        }
+        # Double check if any local alias currently holds an active lease on this resource on the server
+        held_by_alias = False
+        try:
+            for al in local_aliases:
+                if al != eff_agent.lower():
+                    chk_al = client.check_paths([rel_path], agent_id=al, scope="file")
+                    if chk_al.get("owned_by_self"):
+                        held_by_alias = True
+                        break
+        except Exception:
+            pass
+
+        if not held_by_alias:
+            return {
+                "decision": "deny",
+                "reason": (
+                    f"AGSYNC LEASE REQUIRED: '{eff_agent}' does not hold an active lease on '{rel_path}'. "
+                    "Call sync_acquire_lease before editing."
+                ),
+            }
 
     return {"decision": "allow"}
 
@@ -288,6 +329,7 @@ def release_all_for_agent(
         agent_id
         or os.environ.get("AGSYNC_AGENT")
         or _read_local_setting(repo_root, (".agsync-agent", ".agsync/agent_id"))
+        or _read_global_agent_id()
         or socket.gethostname()
     )
     eff_token = (

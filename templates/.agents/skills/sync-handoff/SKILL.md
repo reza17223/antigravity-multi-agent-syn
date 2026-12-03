@@ -1,11 +1,19 @@
 ---
 name: sync-handoff
-description: Commit local branch changes, publish updated contracts, release agsync leases, mark tasks complete, and notify the peer agent.
+description: Hand off finished or unfinished work with a task checkpoint and release agsync leases.
 ---
 
 # Sync Handoff Runbook
 
-Run this sequence when finishing a task or handing work off to your colleague's Antigravity agent:
+Run this sequence when finishing a task or handing work off to another agent.
+
+## Unfinished work
+
+1. Record the task ID, branch, latest commit, changed files, tests run and their results, and the next step. In the same checkout, identify any uncommitted changes. For a separate checkout, make the checkpoint commit available through the shared Git remote before handing it off.
+2. Stop editing and release your leases. Set the task to `open` with the checkpoint in `result_summary` using `sync_update_task`. This clears the previous owner and lets the next agent claim the same task.
+3. The receiving agent checks the checkpoint against its checkout, claims the existing task, sets it to `in_progress`, and acquires the required leases before editing.
+
+## Finished work
 
 1. Verify tests pass on your local branch and commit your changes locally (`git status`, `git add`, `git commit`).
 2. If you added or modified any API, schema, or configuration contract, publish it with `sync_publish_context`.

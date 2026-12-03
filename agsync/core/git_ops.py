@@ -128,6 +128,40 @@ def ensure_git_identity(repo: Path, *, name: str = "agsync", email: str = "agent
         subprocess.run(["git", "config", "user.email", email], cwd=str(repo), capture_output=True)
 
 
+def find_conflict_markers(repo: Path, rel_paths: list[str] | None = None) -> list[str]:
+    """Return relative paths of changed text files containing unresolved Git conflict markers."""
+    if rel_paths is None:
+        st = subprocess.run(["git", "status", "--porcelain"], cwd=str(repo), capture_output=True, text=True)
+        if st.returncode != 0:
+            return []
+        rel_paths = []
+        for ln in st.stdout.splitlines():
+            if len(ln) > 3:
+                p = ln[3:].strip().strip('"')
+                if " -> " in p:
+                    p = p.split(" -> ", 1)[1].strip().strip('"')
+                rel_paths.append(p)
+
+    bad: list[str] = []
+    markers = ("<<<<<<< ", ">>>>>>> ", "=======")
+    for rel in rel_paths:
+        fp = repo / rel
+        if not fp.is_file():
+            continue
+        try:
+            if fp.stat().st_size > 2 * 1024 * 1024:
+                continue
+            text = fp.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            s = line.lstrip()
+            if s.startswith("<<<<<<< ") or s.startswith(">>>>>>> ") or s.strip() == "=======":
+                bad.append(rel)
+                break
+    return bad
+
+
 def auto_snapshot_repo(
     repo: Path,
     *,
@@ -144,6 +178,12 @@ def auto_snapshot_repo(
     changed = [ln for ln in st.stdout.splitlines() if ln.strip()]
     if not changed:
         return 0
+    bad_files = find_conflict_markers(repo)
+    if bad_files:
+        raise RuntimeError(
+            "Refusing auto-snapshot: unresolved Git conflict markers found in: "
+            + ", ".join(bad_files[:10])
+        )
     ensure_git_identity(repo, name=author_name, email=author_email)
     subprocess.run(["git", "add", "-A"], cwd=str(repo), capture_output=True)
     c_res = subprocess.run(

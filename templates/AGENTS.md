@@ -7,7 +7,7 @@
 > 3. **MANDATORY INSTANT UNLOCK:** Leases are for atomic edits only. The moment you finish modifying a file, or before sending your final answer to the user, you MUST call `sync_release_lease(resource="<path>")` or `sync_release_lease(owner_id="<agent>", release_all=true)`. NEVER leave files locked across turns.
 > 4. **STRICT REPO BOUNDARIES:** Never touch protected coordination files (`.agsync/**`, `.agsync-agent`, `.agents/**`).
 > 5. **SHARED BOARD SUPREMACY:** You are strictly forbidden from working on tasks claimed by peer agents. Always check `sync_status` and claim your own discrete task via `sync_claim_task` before writing code.
-> 6. **MANDATORY COMMIT ON FINISH:** Before ending your turn or handing off work, commit your changes (`git add -A && git commit --no-verify -m "feat: <summary>"`) and release all leases so your peer can pull the latest code immediately.
+> 6. **CHECKPOINT ON HANDOFF:** Commit completed task changes and release your leases. For unfinished work, follow the handoff steps in section 5.
 
 You are collaborating on a shared repository across different machines and IDEs (Antigravity, Claude Code, Cursor, Windsurf, Codex, Gemini CLI). Follow this 5-stage protocol on EVERY request.
 
@@ -38,6 +38,10 @@ You are collaborating on a shared repository across different machines and IDEs 
   - Alert all peers: `sync_send_message(recipient="all", msg_type="contract", body="Updated schema in contract:<name>")`.
 
 ## 5. Verification, Task Completion & Clean Handoff
+
+If switching agents mid-task, use the unfinished-work flow in `.agents/skills/sync-handoff/SKILL.md`. Keep the same task ID and reopen it with a checkpoint after releasing leases. The receiving agent claims the task before editing.
+
+For finished work:
 1. Verify syntax and tests.
 2. Commit your work on your local feature branch.
 3. Update task status: `sync_update_task(task_id="...", status="done", result_summary="...")`.

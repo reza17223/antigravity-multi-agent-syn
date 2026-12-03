@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 from agsync.adapters.ide import atomic_write_text, read_text_auto
 from agsync.client import SyncClient, SyncClientError
@@ -99,6 +102,8 @@ def cmd_setup_mcp(args: argparse.Namespace, *, as_json: bool) -> int:
     server, agent, token = resolve_conn(args)
     cfg_path = Path(args.mcp_config).expanduser() if args.mcp_config else None
     ide = getattr(args, "ide", "antigravity")
+    if ide == "codex":
+        return setup_codex_mcp(args.mode, server, agent, token, cfg_path)
     res = configure_antigravity_mcp(
         server_url=server,
         agent_id=agent,
@@ -109,6 +114,36 @@ def cmd_setup_mcp(args: argparse.Namespace, *, as_json: bool) -> int:
     )
     print_output(res, as_json=as_json)
     return 0
+
+
+def setup_codex_mcp(
+    mode: str, server: str, agent: str, token: str, config_path: Path | None,
+) -> int:
+    if config_path is not None:
+        sys.stderr.write("Codex manages its own config. Omit --mcp-config.\n")
+        return 2
+    if mode == "stdio" and token:
+        sys.stderr.write("For a Codex setup with a token, use --mode http.\n")
+        return 2
+    codex = shutil.which("codex")
+    if codex is None:
+        sys.stderr.write("Could not find the Codex CLI on PATH.\n")
+        return 2
+    command = [codex, "mcp", "add", "agsync"]
+    if token:
+        print("Set AGSYNC_TOKEN in the environment that launches Codex.")
+    if mode == "http":
+        endpoint = f"{server.rstrip('/')}/mcp?{urlencode({'agent': agent})}"
+        command.extend(["--url", endpoint])
+        if token:
+            command.extend(["--bearer-token-env-var", "AGSYNC_TOKEN"])
+    else:
+        package_root = Path(__file__).resolve().parents[2]
+        command.extend([
+            "--env", f"PYTHONPATH={package_root}", "--", sys.executable,
+            "-m", "agsync.mcp_bridge", "--server", server, "--agent", agent,
+        ])
+    return subprocess.run(command, check=False).returncode
 
 
 def cmd_client_dispatch(args: argparse.Namespace, *, as_json: bool) -> int:

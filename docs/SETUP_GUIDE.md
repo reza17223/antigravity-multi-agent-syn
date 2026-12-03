@@ -216,3 +216,15 @@ python scripts/smoke_check.py --spawn-local
   - `GET /messages` is strictly read-only; acknowledge messages with `POST /messages/ack` (or `SyncClient.poll_messages(..., auto_ack=True)`).
 - **PowerShell 5.1 JSON quoting in `agsync context set`**:
   - Escape inner double quotes (`'{\"port\":8765}'`) or pass `--raw`.
+
+## Connect Codex to an existing hub
+
+Run this from the project checkout, using the same hub URL as Antigravity and a distinct agent ID:
+
+```powershell
+python -m agsync.cli setup-mcp --ide codex --server http://127.0.0.1:8765 --agent reza-codex
+```
+
+This uses the Codex CLI to register an MCP server named `agsync` in its user settings. If the hub needs authentication, make `AGSYNC_TOKEN` available in the environment both when running setup and when launching Codex. Setup records the environment variable name in the MCP settings. Restart Codex and confirm `sync_status` shows the project’s shared board before editing.
+
+Use the project’s root `AGENTS.md` and the [handoff runbook](../templates/.agents/skills/sync-handoff/SKILL.md) to claim tasks and acquire leases before edits. The Codex setup configures MCP. It does not install pre-edit hooks.

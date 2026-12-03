@@ -219,7 +219,7 @@ def build_parser() -> argparse.ArgumentParser:
     # setup-mcp
     p_mcp = sub.add_parser("setup-mcp", parents=[common], help="Configure IDE MCP config.")
     p_mcp.add_argument("--mode", choices=["http", "stdio"], default="http")
-    p_mcp.add_argument("--ide", choices=["antigravity", "claude", "cursor"], default="antigravity")
+    p_mcp.add_argument("--ide", choices=["antigravity", "claude", "cursor", "codex"], default="antigravity")
     p_mcp.add_argument("--mcp-config", default=None, help="Override path to mcp_config.json")
 
     # state
